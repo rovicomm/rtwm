@@ -1,6 +1,6 @@
 //! The top bar: a small translucent pill at the top centre of the primary
-//! monitor showing the ten layers (active / occupied / empty) and the date
-//! and time.
+//! monitor showing the ten layers plus the stash layer (active / occupied /
+//! empty) and the date and time.
 //!
 //! It is a layered, never-activating popup. Shapes are drawn by the software
 //! canvas in `draw.rs` (anti-aliased); GDI only renders the text, into a mask
@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config;
 use crate::draw::{Canvas, Rgba};
 use crate::geometry::Rect;
-use crate::keys::{layer_label, LAYERS};
+use crate::keys::{layer_label, LAYERS, TOTAL_LAYERS};
 use crate::wm::{LayerState, MonitorInfo};
 
 const CLASS: PCWSTR = w!("winmgr_bar");
@@ -165,7 +165,7 @@ pub struct Bar {
     occupied: Rgba,
     empty: Rgba,
     work: Rect,
-    last: Option<(String, [LayerState; LAYERS])>,
+    last: Option<(String, [LayerState; TOTAL_LAYERS])>,
     visible: bool,
 }
 
@@ -261,7 +261,7 @@ impl Bar {
     }
 
     /// Redraw if the layers or the clock text changed.
-    pub fn update(&mut self, states: [LayerState; LAYERS]) {
+    pub fn update(&mut self, states: [LayerState; TOTAL_LAYERS]) {
         let text = self.clock_text();
         if self.last.as_ref().is_some_and(|(t, s)| *t == text && *s == states) && self.visible {
             return;
@@ -295,13 +295,16 @@ impl Bar {
         }
     }
 
-    fn paint(&self, text: &str, states: &[LayerState; LAYERS]) {
+    fn paint(&self, text: &str, states: &[LayerState; TOTAL_LAYERS]) {
         let h = self.height.max(8);
         let pad = (h as f32 * 0.42).round() as i32; // side padding inside the pill
         let chip = h - (4.0 * self.scale).round() as i32; // chip is a circle this wide
         let chip_gap = (2.0 * self.scale).round() as i32;
         let sep = (h as f32 * 0.55).round() as i32; // space between chips and clock
-        let chips_w = LAYERS as i32 * chip + (LAYERS as i32 - 1) * chip_gap;
+        // The stash layer's chip sits a little apart from the numbered ones.
+        let stash_gap = (6.0 * self.scale).round() as i32;
+        let chip_x = |i: usize| pad + i as i32 * (chip + chip_gap) + if i >= LAYERS { stash_gap } else { 0 };
+        let chips_w = TOTAL_LAYERS as i32 * chip + (TOTAL_LAYERS as i32 - 1) * chip_gap + stash_gap;
         let top = (h - chip) / 2;
         let text16 = wide(text);
 
@@ -322,8 +325,8 @@ impl Bar {
             let old = SelectObject(dc, HGDIOBJ(self.font.0));
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, COLORREF(0x00FF_FFFF));
-            for i in 0..LAYERS {
-                let x = pad + i as i32 * (chip + chip_gap);
+            for i in 0..TOTAL_LAYERS {
+                let x = chip_x(i);
                 let mut label = [layer_label(i) as u16];
                 let mut r = RECT { left: x, top, right: x + chip, bottom: top + chip };
                 DrawTextW(dc, &mut label, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
@@ -343,11 +346,11 @@ impl Bar {
         let rim = [self.active[0], self.active[1], self.active[2], 0.22];
         canvas.stroke_rounded_rect(0.0, 0.0, w as f32, hf, hf / 2.0, 1.0, rim);
 
-        let mut chip_spans = Vec::with_capacity(LAYERS);
+        let mut chip_spans = Vec::with_capacity(TOTAL_LAYERS);
         // Dark digit on the accent chip: the background colour, made opaque.
         let on_active = [self.bg[0], self.bg[1], self.bg[2], 1.0];
         for (i, state) in states.iter().enumerate() {
-            let x = pad + i as i32 * (chip + chip_gap);
+            let x = chip_x(i);
             chip_spans.push((x - chip_gap / 2, x + chip + chip_gap / 2 + 1));
             let (xf, tf, cf) = (x as f32, top as f32, chip as f32);
             let color = match state {

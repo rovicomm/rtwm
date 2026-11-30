@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::classify::{classify, exe_name, Policy, WindowInfo};
 use crate::config::{Config, RuleAction};
 use crate::geometry::{Direction, Rect, Side};
-use crate::keys::{Command, LAYERS};
+use crate::keys::{Command, SCRATCH, TOTAL_LAYERS};
 use crate::pinned::PinnedRouter;
 use crate::tree::{Tree, WinId};
 
@@ -109,13 +109,16 @@ pub struct Layer {
 #[derive(Debug, Clone)]
 pub struct Monitor {
     pub info: MonitorInfo,
+    /// The numbered layers followed by the hidden stash layer.
     pub layers: Vec<Layer>,
     pub active: usize,
+    /// The numbered layer shown before the stash layer was brought up.
+    pub previous: usize,
 }
 
 impl Monitor {
     fn new(info: MonitorInfo) -> Self {
-        Self { info, layers: vec![Layer::default(); LAYERS], active: 0 }
+        Self { info, layers: vec![Layer::default(); TOTAL_LAYERS], active: 0, previous: 0 }
     }
 }
 
@@ -132,6 +135,10 @@ pub struct Managed {
     pub floating: bool,
     /// Floated by the toggle key: centred and kept above the tiles.
     pub raised: bool,
+    /// Filling its whole monitor at the user's request.
+    pub fullscreen: bool,
+    /// Where a floating window was before it went full screen.
+    pub before_fullscreen: Option<Rect>,
     pub minimized: bool,
     pub cloaked: bool,
     /// The tile we last asked for.
@@ -244,8 +251,8 @@ impl Wm {
         area
     }
 
-    pub fn layer_states(&self, mon: usize) -> [LayerState; LAYERS] {
-        let mut out = [LayerState::Empty; LAYERS];
+    pub fn layer_states(&self, mon: usize) -> [LayerState; TOTAL_LAYERS] {
+        let mut out = [LayerState::Empty; TOTAL_LAYERS];
         for w in self.windows.values().filter(|w| w.monitor == mon) {
             out[w.layer] = LayerState::Occupied;
         }
@@ -283,8 +290,8 @@ impl Wm {
             let layout = self.monitors[mi].layers[active].tree.layout(area, gap);
             for (win, rect) in layout {
                 let Some(w) = self.windows.get_mut(&win) else { continue };
-                if w.target == Some(rect) {
-                    continue;
+                if w.fullscreen || w.target == Some(rect) {
+                    continue; // a full-screen window keeps its tile reserved
                 }
                 if !sys.set_rect(win, rect) {
                     immovable.push(win);
@@ -374,8 +381,12 @@ impl Wm {
 
     /// Show `layer` on monitor `mon`.
     fn show_layer(&mut self, sys: &mut dyn Sys, mon: usize, layer: usize) {
-        if self.monitors[mon].active == layer {
+        let old = self.monitors[mon].active;
+        if old == layer {
             return;
+        }
+        if old != SCRATCH {
+            self.monitors[mon].previous = old;
         }
         self.monitors[mon].active = layer;
         self.apply(sys); // position while still hidden
@@ -511,6 +522,8 @@ impl Wm {
                 layer,
                 floating,
                 raised: false,
+                fullscreen: false,
+                before_fullscreen: None,
                 minimized,
                 cloaked: false,
                 target: None,
@@ -568,6 +581,62 @@ impl Wm {
             }
         }
         self.apply(sys);
+        self.changed = true;
+    }
+
+    /// Take a window out of full screen: a float returns to where it was, a
+    /// tiled window is re-placed by the next `apply`.
+    fn exit_fullscreen(&mut self, sys: &mut dyn Sys, win: WinId) {
+        let Some(w) = self.windows.get_mut(&win) else { return };
+        if !w.fullscreen {
+            return;
+        }
+        w.fullscreen = false;
+        w.target = None;
+        let back = w.before_fullscreen.take();
+        if w.floating {
+            if let Some(rect) = back {
+                sys.set_rect(win, rect);
+            }
+        }
+    }
+
+    /// Move a window (and the dialogs it owns) to another layer of its
+    /// monitor. With `follow` the view switches to that layer; without, the
+    /// view stays and focus moves to the next window here.
+    fn move_window_to_layer(&mut self, sys: &mut dyn Sys, win: WinId, layer: usize, follow: bool) {
+        let (mon, from) = (self.windows[&win].monitor, self.windows[&win].layer);
+        if from == layer {
+            return;
+        }
+        self.exit_fullscreen(sys, win);
+        let mut moving = vec![win];
+        moving.extend(self.windows.values().filter(|w| w.owner == win && w.floating).map(|w| w.win));
+        for m in &moving {
+            self.detach(*m);
+            if let Some(w) = self.windows.get_mut(m) {
+                w.layer = layer;
+                w.target = None;
+            }
+            self.attach(*m, None);
+        }
+        if !self.windows[&win].floating {
+            self.monitors[mon].layers[layer].last_focused = Some(win);
+        }
+        if follow {
+            self.show_layer(sys, mon, layer);
+            self.apply(sys);
+            self.sync_cloaks(sys);
+            self.focused = Some(win);
+            self.focused_monitor = mon;
+            sys.focus(win);
+        } else {
+            self.apply(sys);
+            self.sync_cloaks(sys);
+            if self.monitors[mon].active != layer && self.focused.is_some_and(|f| moving.contains(&f)) {
+                self.refocus(sys, mon);
+            }
+        }
         self.changed = true;
     }
 
@@ -696,7 +765,7 @@ impl Wm {
             return;
         }
         let Some(w) = self.windows.get(&win) else { return };
-        if w.floating || w.minimized || w.cloaked || w.target.is_none() {
+        if w.floating || w.minimized || w.cloaked || w.fullscreen || w.target.is_none() {
             return;
         }
         if self.monitors[w.monitor].active != w.layer || sys.is_minimized(win) {
@@ -744,6 +813,10 @@ impl Wm {
         self.dragging = None;
         if !self.is_tiled(win) {
             return;
+        }
+        // Dragging a full-screen window takes it out of full screen.
+        if let Some(w) = self.windows.get_mut(&win) {
+            w.fullscreen = false;
         }
         let Some(frame) = sys.frame_rect(win) else { return };
         let (mon, layer, accepted) = {
@@ -886,6 +959,7 @@ impl Wm {
         if !self.is_tiled(win) || self.windows[&win].monitor == target {
             return;
         }
+        self.exit_fullscreen(sys, win);
         self.detach(win);
         let layer = self.monitors[target].active;
         if let Some(w) = self.windows.get_mut(&win) {
@@ -914,33 +988,48 @@ impl Wm {
             }
             Command::MoveToWorkspace(layer) => {
                 self.router.clear_hint();
+                if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {
+                    self.move_window_to_layer(sys, win, layer, true);
+                }
+            }
+            Command::ToggleScratch => {
+                self.router.clear_hint();
+                let mon = self.focused_monitor;
+                let m = &self.monitors[mon];
+                let target = if m.active == SCRATCH { m.previous } else { SCRATCH };
+                self.show_layer(sys, mon, target);
+                self.refocus(sys, mon);
+            }
+            Command::MoveToScratch => {
+                self.router.clear_hint();
+                if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {
+                    let (mon, layer) = (self.windows[&win].monitor, self.windows[&win].layer);
+                    // From the stash layer the same key sends the window back.
+                    let target = if layer == SCRATCH { self.monitors[mon].previous } else { SCRATCH };
+                    self.move_window_to_layer(sys, win, target, false);
+                }
+            }
+            Command::ToggleFullscreen => {
                 let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) else {
                     return Outcome::Continue;
                 };
-                let (mon, from) = (self.windows[&win].monitor, self.windows[&win].layer);
-                if from != layer {
-                    // Dialogs owned by the window travel with it.
-                    let mut moving = vec![win];
-                    moving.extend(self.windows.values().filter(|w| w.owner == win && w.floating).map(|w| w.win));
-                    for m in &moving {
-                        self.detach(*m);
-                        if let Some(w) = self.windows.get_mut(m) {
-                            w.layer = layer;
-                            w.target = None;
-                        }
-                        self.attach(*m, None);
-                    }
-                    if !self.windows[&win].floating {
-                        self.monitors[mon].layers[layer].last_focused = Some(win);
-                    }
-                    self.show_layer(sys, mon, layer);
+                if self.windows[&win].fullscreen {
+                    self.exit_fullscreen(sys, win);
                     self.apply(sys);
-                    self.sync_cloaks(sys);
-                    self.focused = Some(win);
-                    self.focused_monitor = mon;
-                    sys.focus(win);
-                    self.changed = true;
+                } else if !self.windows[&win].minimized {
+                    let (mon, floating) = (self.windows[&win].monitor, self.windows[&win].floating);
+                    // The whole monitor, not just the work area.
+                    let rect = self.monitors[mon].info.rect;
+                    let before = if floating { sys.frame_rect(win) } else { None };
+                    if sys.set_rect(win, rect) {
+                        if let Some(w) = self.windows.get_mut(&win) {
+                            w.fullscreen = true;
+                            w.before_fullscreen = before;
+                            w.zoomed = false;
+                        }
+                    }
                 }
+                self.changed = true;
             }
             Command::ToggleDirection => {
                 let mon = self.focused_monitor;
@@ -1015,6 +1104,7 @@ impl Wm {
                 let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) else {
                     return Outcome::Continue;
                 };
+                self.exit_fullscreen(sys, win);
                 if self.windows[&win].floating {
                     // Back into the tiling.
                     self.detach(win);
@@ -1032,8 +1122,9 @@ impl Wm {
                 } else {
                     // Out of the tiling: centred on its monitor, above the tiles.
                     let work = self.monitors[self.windows[&win].monitor].info.work;
-                    let f = self.cfg.floating.center_fraction.clamp(0.2, 1.0);
-                    let (w, h) = ((work.w as f32 * f).round() as i32, (work.h as f32 * f).round() as i32);
+                    let fw = self.cfg.floating.center_width.clamp(0.2, 1.0);
+                    let fh = self.cfg.floating.center_height.clamp(0.2, 1.0);
+                    let (w, h) = ((work.w as f32 * fw).round() as i32, (work.h as f32 * fh).round() as i32);
                     let rect = Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h);
                     self.float_window(win);
                     if sys.set_rect(win, rect) {

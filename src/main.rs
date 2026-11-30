@@ -50,7 +50,9 @@ OPTIONS
 Default keys: alt+1..0 switch layer, alt+shift+1..0 move window to layer,
 alt+v toggle split direction, alt+h/j/k/l focus, alt+shift+h/j/k/l move,
 alt+n / alt+p next / previous window, alt+t float centred and back,
-alt+w close, alt+shift+r reload, alt+shift+e exit.
+alt+f full screen and back, alt+s show / leave the hidden stash layer,
+alt+shift+s send window to the stash layer, alt+w close,
+alt+shift+r reload, alt+shift+e exit.
 ";
 
 /// A GUI-subsystem program has no console of its own. Borrow the parent's so

@@ -53,9 +53,11 @@ pub struct Floating {
     pub min_tile_height: i32,
     /// What to do when a tiled app keeps moving itself: "float" or "retile".
     pub on_self_move: String,
-    /// Size of a window floated with the toggle key, as a fraction of the
+    /// Size of a window floated with the toggle key, as fractions of the
     /// monitor's width and height.
-    pub center_fraction: f32,
+    #[serde(alias = "center_fraction")]
+    pub center_width: f32,
+    pub center_height: f32,
     pub extra_float_classes: Vec<String>,
     pub extra_float_exes: Vec<String>,
     pub extra_ignore_classes: Vec<String>,
@@ -68,7 +70,8 @@ impl Default for Floating {
             min_tile_width: 500,
             min_tile_height: 350,
             on_self_move: "float".into(),
-            center_fraction: 0.6,
+            center_width: 0.6,
+            center_height: 0.8,
             extra_float_classes: Vec::new(),
             extra_float_exes: Vec::new(),
             extra_ignore_classes: Vec::new(),
@@ -274,6 +277,9 @@ fn default_keybindings() -> BTreeMap<String, String> {
         ("alt+shift+up", "move up"),
         ("alt+shift+right", "move right"),
         ("alt+t", "toggle_floating"),
+        ("alt+f", "toggle_fullscreen"),
+        ("alt+s", "toggle_scratch"),
+        ("alt+shift+s", "move_to_scratch"),
         ("alt+w", "close"),
         ("alt+n", "focus next"),
         ("alt+p", "focus prev"),
@@ -318,8 +324,10 @@ impl Config {
         if !(1..=12).contains(&self.highlight.width) || !(0..=40).contains(&self.highlight.glow) {
             return Err("highlight.width must be 1..12 and highlight.glow 0..40".into());
         }
-        if !(0.2..=1.0).contains(&self.floating.center_fraction) {
-            return Err(format!("floating.center_fraction must be between 0.2 and 1.0, got {}", self.floating.center_fraction));
+        for (name, v) in [("center_width", self.floating.center_width), ("center_height", self.floating.center_height)] {
+            if !(0.2..=1.0).contains(&v) {
+                return Err(format!("floating.{name} must be between 0.2 and 1.0, got {v}"));
+            }
         }
         if !matches!(self.general.hide_method.as_str(), "offscreen" | "hide") {
             return Err(format!("general.hide_method must be 'offscreen' or 'hide', got '{}'", self.general.hide_method));
@@ -462,7 +470,10 @@ mod tests {
         assert!(!km.contains_key(&parse_hotkey("alt+shift+w").unwrap()));
         assert!(!km.contains_key(&parse_hotkey("alt+shift+space").unwrap()));
         assert!(!c.bar.reserve_space, "the bar overlays windows by default");
-        assert_eq!(c.floating.center_fraction, 0.6);
+        assert_eq!((c.floating.center_width, c.floating.center_height), (0.6, 0.8));
+        assert_eq!(km[&parse_hotkey("alt+f").unwrap()], Command::ToggleFullscreen);
+        assert_eq!(km[&parse_hotkey("alt+s").unwrap()], Command::ToggleScratch);
+        assert_eq!(km[&parse_hotkey("alt+shift+s").unwrap()], Command::MoveToScratch);
         assert!(c.highlight.enabled);
     }
 
@@ -480,7 +491,8 @@ mod tests {
         assert_eq!(shipped.highlight.color, builtin.highlight.color);
         assert_eq!(shipped.highlight.width, builtin.highlight.width);
         assert_eq!(shipped.highlight.glow, builtin.highlight.glow);
-        assert_eq!(shipped.floating.center_fraction, builtin.floating.center_fraction);
+        assert_eq!(shipped.floating.center_width, builtin.floating.center_width);
+        assert_eq!(shipped.floating.center_height, builtin.floating.center_height);
         assert_eq!(shipped.pinned.hint_timeout_ms, builtin.pinned.hint_timeout_ms);
         assert_eq!(shipped.keymap().unwrap(), builtin.keymap().unwrap());
     }
@@ -516,6 +528,10 @@ mod tests {
         assert!(Config::parse("[highlight]\ncolor = \"sky\"").is_err());
         assert!(Config::parse("[highlight]\nwidth = 0").is_err());
         assert!(Config::parse("[floating]\ncenter_fraction = 1.5").is_err());
+        assert!(Config::parse("[floating]\ncenter_height = 0.1").is_err());
+        // The old single setting still loads and means the width.
+        let old = Config::parse("[floating]\ncenter_fraction = 0.5").unwrap();
+        assert_eq!((old.floating.center_width, old.floating.center_height), (0.5, 0.8));
         assert!(Config::parse("[bar]\nreserve_space = true\n[highlight]\nglow = 0").is_ok());
         assert!(Config::parse("this is not toml").is_err());
     }

@@ -977,8 +977,8 @@ fn toggle_floats_the_window_centred_above_the_others_and_back() {
     let tiled = (sys.frame(1), sys.frame(2));
 
     wm.handle_command(&mut sys, Command::ToggleFloating);
-    // 60% of the 2048x1104 work area, centred.
-    assert_eq!(sys.frame(2), Rect::new(409, 221, 1229, 662));
+    // 60% of the width and 80% of the height of the 2048x1104 work area, centred.
+    assert_eq!(sys.frame(2), Rect::new(409, 110, 1229, 883));
     assert!(sys.wins[&2].topmost, "kept above the tiled windows");
     assert!(wm.windows[&2].floating && wm.windows[&2].raised);
     assert_eq!(sys.frame(1), AREA, "the remaining window takes the whole layer");
@@ -992,7 +992,7 @@ fn toggle_floats_the_window_centred_above_the_others_and_back() {
 #[test]
 fn centred_float_follows_the_configured_fraction_and_its_own_monitor() {
     let mut sys = Fake::two_monitors();
-    let cfg = Config::parse("[floating]\ncenter_fraction = 0.5").unwrap();
+    let cfg = Config::parse("[floating]\ncenter_width = 0.5\ncenter_height = 0.5").unwrap();
     let mut wm = Wm::new(cfg, &mut sys);
     wm.handle_command(&mut sys, Command::FocusMonitor(-1));
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_LEFT));
@@ -1051,4 +1051,193 @@ fn cycle_on_an_empty_layer_does_nothing() {
     let (mut wm, mut sys) = setup();
     wm.handle_command(&mut sys, Command::Cycle(1));
     assert_eq!(wm.focused, None);
+}
+
+// ------------------------------------------------------------- full screen
+
+const PRIMARY: Rect = Rect::new(0, 0, 2048, 1152);
+
+#[test]
+fn fullscreen_fills_the_monitor_and_returns_to_the_same_tile() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    let tiled = (sys.frame(1), sys.frame(2));
+
+    wm.handle_command(&mut sys, Command::ToggleFullscreen);
+    assert_eq!(sys.frame(2), PRIMARY, "the whole monitor, taskbar area included");
+    assert_eq!(sys.frame(1), tiled.0, "the other window keeps its tile");
+    assert!(wm.windows[&2].fullscreen);
+
+    // Nothing winmgr does in the meantime pulls it back into its tile.
+    wm.handle_event(&mut sys, Event::LocationChanged(2));
+    wm.handle_command(&mut sys, Command::Balance);
+    sys.now += 2000;
+    wm.handle_event(&mut sys, Event::Tick);
+    assert_eq!(sys.frame(2), PRIMARY);
+    assert!(!wm.windows[&2].floating);
+
+    wm.handle_command(&mut sys, Command::ToggleFullscreen);
+    assert_eq!((sys.frame(1), sys.frame(2)), tiled);
+    assert!(!wm.windows[&2].fullscreen);
+}
+
+#[test]
+fn fullscreen_float_returns_to_where_it_was() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    let floated = sys.frame(1);
+    wm.handle_command(&mut sys, Command::ToggleFullscreen);
+    assert_eq!(sys.frame(1), PRIMARY);
+    wm.handle_command(&mut sys, Command::ToggleFullscreen);
+    assert_eq!(sys.frame(1), floated);
+    assert!(wm.windows[&1].floating);
+}
+
+#[test]
+fn fullscreen_uses_the_windows_own_monitor() {
+    let (mut wm, mut sys) = setup();
+    wm.handle_command(&mut sys, Command::FocusMonitor(-1));
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_LEFT));
+    wm.handle_command(&mut sys, Command::ToggleFullscreen);
+    assert_eq!(sys.frame(1), Rect::new(-1920, 0, 1920, 1080));
+}
+
+#[test]
+fn moving_or_floating_a_fullscreen_window_ends_fullscreen() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::ToggleFullscreen);
+    wm.handle_command(&mut sys, Command::MoveToWorkspace(3));
+    assert!(!wm.windows[&1].fullscreen);
+    assert_eq!(sys.frame(1), AREA, "tiled normally on the new layer");
+
+    wm.handle_command(&mut sys, Command::ToggleFullscreen);
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    assert!(!wm.windows[&1].fullscreen);
+    assert_eq!(sys.frame(1), Rect::new(409, 110, 1229, 883), "a normal centred float");
+}
+
+// ------------------------------------------------------------- stash layer
+
+#[test]
+fn stashing_hides_the_window_and_stays_on_the_layer() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+
+    assert_eq!(wm.windows[&2].layer, crate::keys::SCRATCH);
+    assert!(sys.cloaked(2), "out of sight");
+    assert_eq!(wm.monitors[0].active, 0, "the view does not follow");
+    assert_eq!(sys.frame(1), AREA, "the remaining window takes the space");
+    assert_eq!(sys.fg, 1, "focus moves to a window that is still here");
+}
+
+#[test]
+fn stash_key_toggles_between_the_stash_and_where_you_were() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    wm.handle_command(&mut sys, Command::FocusWorkspace(4));
+
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    assert_eq!(wm.monitors[0].active, crate::keys::SCRATCH);
+    assert!(!sys.cloaked(1));
+    assert_eq!(sys.frame(1), AREA);
+    assert_eq!(sys.fg, 1, "the recalled window has focus");
+
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    assert_eq!(wm.monitors[0].active, 4, "back to the layer it was called from");
+    assert!(sys.cloaked(1));
+
+    // Called from another layer, it returns to that one.
+    wm.handle_command(&mut sys, Command::FocusWorkspace(7));
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    assert_eq!(wm.monitors[0].active, 7);
+}
+
+#[test]
+fn stash_key_on_the_stash_layer_sends_the_window_back() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::FocusWorkspace(2));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    assert_eq!(wm.focused, Some(2));
+
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    assert_eq!(wm.windows[&2].layer, 2, "back on the layer it was stashed from");
+    assert_eq!(wm.monitors[0].active, crate::keys::SCRATCH, "still looking at the stash");
+    assert!(sys.cloaked(2));
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    assert!(!sys.cloaked(2));
+    assert_eq!(sys.frame(2), AREA);
+}
+
+#[test]
+fn numbered_layer_keys_work_from_and_into_the_stash() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    // alt+shift+3 from the stash moves the window out to layer 3 and follows.
+    wm.handle_command(&mut sys, Command::MoveToWorkspace(2));
+    assert_eq!(wm.windows[&1].layer, 2);
+    assert_eq!(wm.monitors[0].active, 2);
+    // alt+1 from the stash is an ordinary switch.
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    wm.handle_command(&mut sys, Command::FocusWorkspace(0));
+    assert_eq!(wm.monitors[0].active, 0);
+}
+
+#[test]
+fn each_monitor_has_its_own_stash() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    wm.handle_command(&mut sys, Command::FocusMonitor(-1));
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    assert_eq!(wm.monitors[1].active, crate::keys::SCRATCH);
+    assert_eq!(wm.monitors[0].active, 0, "the primary monitor is unaffected");
+    assert!(sys.cloaked(1), "the primary's stashed window stays hidden");
+}
+
+#[test]
+fn activating_a_stashed_window_brings_the_stash_up_and_remembers_the_way_back() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    wm.handle_command(&mut sys, Command::FocusWorkspace(5));
+    sys.now += 5000;
+    activate(&mut wm, &mut sys, 1); // taskbar click or Alt-Tab
+    assert_eq!(wm.monitors[0].active, crate::keys::SCRATCH);
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    assert_eq!(wm.monitors[0].active, 5);
+}
+
+#[test]
+fn bar_states_include_the_stash_layer() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    assert_eq!(wm.layer_states(0).len(), crate::keys::TOTAL_LAYERS);
+    assert_eq!(wm.layer_states(0)[crate::keys::SCRATCH], LayerState::Empty);
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    assert_eq!(wm.layer_states(0)[crate::keys::SCRATCH], LayerState::Occupied);
+    wm.handle_command(&mut sys, Command::ToggleScratch);
+    assert_eq!(wm.layer_states(0)[crate::keys::SCRATCH], LayerState::Active);
+}
+
+#[test]
+fn stashed_dialogs_travel_with_their_window() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, dialog(1, Rect::new(800, 450, 420, 180)));
+    activate(&mut wm, &mut sys, 1);
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    assert!(sys.cloaked(1) && sys.cloaked(2));
+    assert_eq!(wm.windows[&2].layer, crate::keys::SCRATCH);
 }

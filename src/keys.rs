@@ -14,8 +14,13 @@ pub struct Hotkey {
     pub vk: u32,
 }
 
-/// Number of layers per monitor. Keys 1..9 map to index 0..8, key 0 to index 9.
+/// Number of numbered layers per monitor. Keys 1..9 map to index 0..8, key 0
+/// to index 9.
 pub const LAYERS: usize = 10;
+/// Index of the hidden stash layer, which sits after the numbered ones.
+pub const SCRATCH: usize = LAYERS;
+/// Numbered layers plus the stash layer.
+pub const TOTAL_LAYERS: usize = LAYERS + 1;
 
 /// Layer index (0..9) for a digit key (1..9, 0).
 pub fn layer_index_for_digit(digit: u8) -> Option<usize> {
@@ -28,6 +33,9 @@ pub fn layer_index_for_digit(digit: u8) -> Option<usize> {
 
 /// The digit shown for a layer index: 0..8 -> '1'..'9', 9 -> '0'.
 pub fn layer_label(index: usize) -> char {
+    if index == SCRATCH {
+        return 'S';
+    }
     char::from(b'0' + ((index as u8 + 1) % 10))
 }
 
@@ -50,6 +58,13 @@ pub enum Command {
     Cycle(i32),
     Move(Side),
     ToggleFloating,
+    /// Fill the whole monitor with the focused window, or put it back.
+    ToggleFullscreen,
+    /// Show the hidden stash layer, or return to the layer shown before it.
+    ToggleScratch,
+    /// Send the focused window to the stash layer without following it (or
+    /// back out of it when the stash layer is showing).
+    MoveToScratch,
     Close,
     Reload,
     Exit,
@@ -178,6 +193,9 @@ pub fn parse_command(s: &str) -> Result<Command, String> {
         },
         "move" => Command::Move(arg.and_then(parse_side).ok_or("'move' needs left|right|up|down")?),
         "toggle_floating" => Command::ToggleFloating,
+        "toggle_fullscreen" => Command::ToggleFullscreen,
+        "toggle_scratch" | "toggle_stash" => Command::ToggleScratch,
+        "move_to_scratch" | "move_to_stash" => Command::MoveToScratch,
         "close" => Command::Close,
         "reload" | "reload_config" => Command::Reload,
         "exit" => Command::Exit,
@@ -239,6 +257,8 @@ mod tests {
         assert_eq!(layer_label(0), '1');
         assert_eq!(layer_label(8), '9');
         assert_eq!(layer_label(9), '0');
+        assert_eq!(layer_label(SCRATCH), 'S');
+        assert_eq!(TOTAL_LAYERS, 11);
         assert_eq!(digit_for_vk(0x30), Some(0));
         assert_eq!(digit_for_vk(0x39), Some(9));
         assert_eq!(digit_for_vk(0x41), None);
@@ -253,6 +273,9 @@ mod tests {
         assert_eq!(parse_command("focus prev").unwrap(), Command::Cycle(-1));
         assert_eq!(parse_command("move down").unwrap(), Command::Move(Side::Down));
         assert_eq!(parse_command("toggle_direction").unwrap(), Command::ToggleDirection);
+        assert_eq!(parse_command("toggle_fullscreen").unwrap(), Command::ToggleFullscreen);
+        assert_eq!(parse_command("toggle_scratch").unwrap(), Command::ToggleScratch);
+        assert_eq!(parse_command("move_to_scratch").unwrap(), Command::MoveToScratch);
         assert_eq!(parse_command("focus_monitor next").unwrap(), Command::FocusMonitor(1));
         assert_eq!(parse_command("move_to_monitor prev").unwrap(), Command::MoveToMonitor(-1));
         assert_eq!(parse_command("resize wider").unwrap(), Command::Resize(Direction::Horizontal, 0.05));

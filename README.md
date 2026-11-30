@@ -2,7 +2,7 @@
 
 A small tiling window manager for Windows 11, in the spirit of GlazeWM + Zebar.
 
-- **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by winmgr.
+- **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by winmgr, plus a hidden stash layer on `alt+s` for quick recall.
 - **Tiling**: a new window takes half of the focused window's space.
 - **Top bar**: a small translucent pill at the top centre showing the layers and the date and time, drawn over your windows.
 - **Focus highlight**: a thin glowing blue outline around the active window.
@@ -31,7 +31,10 @@ If winmgr is ever killed while windows are hidden on other layers, run `winmgr r
 | `alt+h/j/k/l` or arrows | Focus left / down / up / right (crosses to the next monitor at the edge) |
 | `alt+shift+h/j/k/l` or arrows | Move the window left / down / up / right |
 | `alt+n` / `alt+p` | Focus the next / previous window on the layer, floats included |
-| `alt+t` | Float the window centred above the others (60% of the screen), and back |
+| `alt+t` | Float the window centred above the others (60% of the width, 80% of the height), and back |
+| `alt+f` | Full screen: fill the whole monitor, and back |
+| `alt+s` | Show the hidden stash layer, or return to the layer you were on |
+| `alt+shift+s` | Send the window to the stash layer and stay where you are |
 | `alt+w` | Close the window |
 | `alt+comma` / `alt+period` | Focus previous / next monitor |
 | `alt+shift+comma` / `alt+shift+period` | Move the window to the previous / next monitor |
@@ -44,6 +47,10 @@ If winmgr is ever killed while windows are hidden on other layers, run `winmgr r
 With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there, drag a window edge to resize the split. Click a layer number in the bar to switch to it.
 
 `Win+number` is never captured. Windows keeps handling it; winmgr only watches it to know which layer the app belongs on.
+
+## Stash layer
+
+Each monitor has one extra layer that is not on a number key. `alt+shift+s` sends the focused window there without changing what you are looking at. `alt+s` brings the stash layer up, and `alt+s` again returns to the layer you came from. While the stash layer is showing, `alt+shift+s` sends the focused window back to that layer, and `alt+shift+number` moves it to any layer. The bar shows it as `S`.
 
 ## How windows are treated
 
@@ -95,7 +102,8 @@ width = 2
 glow = 8                  # 0 for a plain line
 
 [floating]
-center_fraction = 0.6     # size of an alt+t float
+center_width = 0.6        # size of an alt+t float
+center_height = 0.8
 
 [pinned.overrides]
 "msedge.exe" = 1          # always layer 1, whatever the taskbar order

@@ -15,7 +15,8 @@ settle_ms = 400            # leave a new window alone this long before tiling it
 min_tile_width = 500       # windows that open smaller than this float
 min_tile_height = 350
 on_self_move = "float"     # app keeps moving itself after tiling: "float" or "retile"
-center_fraction = 0.6      # alt+t floats a window centred at this share of the screen's width and height
+center_width = 0.6         # alt+t floats a window centred at this share of the screen's width
+center_height = 0.8        # and this share of its height
 extra_float_classes = []   # window classes that should always float
 extra_float_exes = []      # exe names that should always float, e.g. ["calc.exe"]
 extra_ignore_classes = []  # window classes winmgr should not track at all
@@ -74,6 +75,9 @@ route_existing = true    # at startup, also send already-open pinned apps to the
 #   alt+shift+h/j/k/l     move left/down/up/right
 #   alt+n / alt+p         focus next / prev     (cycles every window on the layer, floats too)
 #   alt+t                 toggle_floating       (float centred above the others, and back)
+#   alt+f                 toggle_fullscreen     (fill the whole monitor, and back)
+#   alt+s                 toggle_scratch        (show the hidden stash layer / return to where you were)
+#   alt+shift+s           move_to_scratch       (send the window to the stash layer, staying where you are)
 #   alt+w                 close
 #   alt+comma / period    focus_monitor prev / next
 #   alt+shift+comma/period  move_to_monitor prev / next
