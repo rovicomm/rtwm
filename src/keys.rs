@@ -48,10 +48,26 @@ pub fn digit_for_vk(vk: u32) -> Option<u8> {
     }
 }
 
+/// A monitor named by its role rather than by where focus is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Primary,
+    /// The first monitor that is not the primary, left to right; the primary
+    /// itself when it is the only one.
+    Secondary,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
+    /// Show a layer on the focused monitor.
     FocusWorkspace(usize),
+    /// Move the focused window to a layer of its own monitor and follow it.
     MoveToWorkspace(usize),
+    /// Show a layer on the given screen and focus there. This is what a layer
+    /// key becomes when the Alt key held names the screen.
+    FocusLayerOn(Screen, usize),
+    /// Move the focused window to a layer of the given screen and follow it.
+    MoveToLayerOn(Screen, usize),
     ToggleDirection,
     Focus(Side),
     /// Focus the next (+1) or previous (-1) window on the layer, floats included.

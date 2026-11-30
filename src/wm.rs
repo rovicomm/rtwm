@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use crate::classify::{classify, exe_name, Policy, WindowInfo};
 use crate::config::{Config, RuleAction};
 use crate::geometry::{Direction, Rect, Side};
-use crate::keys::{Command, SCRATCH, TOTAL_LAYERS};
+use crate::keys::{Command, Screen, SCRATCH, TOTAL_LAYERS};
 use crate::pinned::PinnedRouter;
 use crate::tree::{Tree, WinId};
 
@@ -440,11 +440,26 @@ impl Wm {
 
     /// Make every window's visibility match its layer.
     fn sync_cloaks(&mut self, sys: &mut dyn Sys) {
-        let wanted: Vec<(WinId, bool)> = self
+        // Showing a window can put it on top of the ones shown before it, so
+        // the order matters: tiles first, floats over them, and the stash
+        // overlay over those. Within each, the window focused last comes last.
+        let mut wanted: Vec<(u8, bool, WinId, bool)> = self
             .windows
             .values()
-            .map(|w| (w.win, !self.layer_showing(w.monitor, w.layer)))
+            .map(|w| {
+                let band = if w.layer == SCRATCH {
+                    2
+                } else if w.floating {
+                    1
+                } else {
+                    0
+                };
+                let last = self.monitors[w.monitor].layers[w.layer].last_focused == Some(w.win);
+                (band, last, w.win, !self.layer_showing(w.monitor, w.layer))
+            })
             .collect();
+        wanted.sort();
+        let wanted: Vec<(WinId, bool)> = wanted.into_iter().map(|(_, _, win, hide)| (win, hide)).collect();
         // Show first, then hide, so the screen is never blank in between.
         for (win, hide) in wanted.iter().filter(|(_, h)| !h) {
             self.set_cloak(sys, *win, *hide);
@@ -737,12 +752,12 @@ impl Wm {
         }
     }
 
-    /// Move a window (and the dialogs it owns) to another layer of its
-    /// monitor. With `follow` the view switches to that layer; without, the
-    /// view stays and focus moves to the next window here.
-    fn move_window_to_layer(&mut self, sys: &mut dyn Sys, win: WinId, layer: usize, follow: bool) {
+    /// Move a window (and the dialogs it owns) to a layer of monitor `to`,
+    /// which may be its own. With `follow` the view switches to that layer;
+    /// without, the view stays and focus moves to the next window here.
+    fn move_window_to_layer(&mut self, sys: &mut dyn Sys, win: WinId, to: usize, layer: usize, follow: bool) {
         let (mon, from) = (self.windows[&win].monitor, self.windows[&win].layer);
-        if from == layer {
+        if mon == to && from == layer {
             return;
         }
         self.exit_fullscreen(sys, win);
@@ -751,26 +766,42 @@ impl Wm {
         for m in &moving {
             self.detach(*m);
             if let Some(w) = self.windows.get_mut(m) {
+                w.monitor = to;
                 w.layer = layer;
                 w.target = None;
                 w.home = None; // placed by hand: it stays here
             }
             self.attach(*m, None);
         }
+        if to != mon {
+            // Tiles get their place from the layout. A float is carried over
+            // to the same spot of the other monitor's work area.
+            let (a, b) = (self.monitors[mon].info.work, self.monitors[to].info.work);
+            for m in &moving {
+                if !self.windows.get(m).is_some_and(|w| w.floating) {
+                    continue;
+                }
+                let Some(f) = sys.frame_rect(*m) else { continue };
+                let (w, h) = (f.w.min(b.w), f.h.min(b.h));
+                let x = (b.x + f.x - a.x).clamp(b.x, b.right() - w);
+                let y = (b.y + f.y - a.y).clamp(b.y, b.bottom() - h);
+                sys.set_rect(*m, Rect::new(x, y, w, h));
+            }
+        }
         if !self.windows[&win].floating {
-            self.monitors[mon].layers[layer].last_focused = Some(win);
+            self.monitors[to].layers[layer].last_focused = Some(win);
         }
         if follow {
-            self.show_layer(sys, mon, layer);
+            self.show_layer(sys, to, layer);
             self.apply(sys);
             self.sync_cloaks(sys);
             self.focused = Some(win);
-            self.focused_monitor = mon;
+            self.focused_monitor = to;
             sys.focus(win);
         } else {
             self.apply(sys);
             self.sync_cloaks(sys);
-            if !self.layer_showing(mon, layer) && self.focused.is_some_and(|f| moving.contains(&f)) {
+            if !self.layer_showing(to, layer) && self.focused.is_some_and(|f| moving.contains(&f)) {
                 self.refocus(sys, mon);
             }
         }
@@ -1357,6 +1388,15 @@ impl Wm {
         idx
     }
 
+    /// The monitor a screen role stands for with the monitors as they are.
+    fn screen_monitor(&self, screen: Screen) -> usize {
+        let primary = self.monitors.iter().position(|m| m.info.primary).unwrap_or(0);
+        match screen {
+            Screen::Primary => primary,
+            Screen::Secondary => self.monitor_order().into_iter().find(|i| *i != primary).unwrap_or(primary),
+        }
+    }
+
     fn monitor_step(&self, from: usize, step: i32) -> usize {
         let order = self.monitor_order();
         let pos = order.iter().position(|i| *i == from).unwrap_or(0) as i32;
@@ -1431,7 +1471,27 @@ impl Wm {
                         // Out of the stash, onto that layer.
                         self.unstash_window(sys, win, Some(layer), true);
                     } else if self.windows[&win].layer != SCRATCH {
-                        self.move_window_to_layer(sys, win, layer, true);
+                        let mon = self.windows[&win].monitor;
+                        self.move_window_to_layer(sys, win, mon, layer, true);
+                    }
+                }
+            }
+            Command::FocusLayerOn(screen, layer) => {
+                self.router.clear_hint();
+                let mon = self.screen_monitor(screen);
+                self.show_layer(sys, mon, layer);
+                self.refocus(sys, mon);
+            }
+            Command::MoveToLayerOn(screen, layer) => {
+                self.router.clear_hint();
+                let mon = self.screen_monitor(screen);
+                if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {
+                    if self.windows[&win].stash.is_some() {
+                        // Out of the stash, onto that layer of that screen.
+                        self.focused_monitor = mon;
+                        self.unstash_window(sys, win, Some(layer), true);
+                    } else if self.windows[&win].layer != SCRATCH {
+                        self.move_window_to_layer(sys, win, mon, layer, true);
                     }
                 }
             }

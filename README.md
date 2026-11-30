@@ -20,14 +20,14 @@ winmgr help                 all commands
 
 Exit with `alt+shift+e` or the tray icon. Exiting puts every window back where it was.
 
-If winmgr is ever killed while windows are hidden on other layers, run `winmgr rescue` to bring them back on screen.
+With `hide_method = "offscreen"`, if winmgr is ever killed while windows are hidden on other layers, run `winmgr rescue` to bring them back on screen.
 
 ## Keys
 
 | Keys | Action |
 | --- | --- |
-| `alt+1` .. `alt+0` | Show layer 1..9, 0 on the focused monitor |
-| `alt+shift+1` .. `alt+shift+0` | Move the focused window to that layer and follow it |
+| `alt+1` .. `alt+0` | Show layer 1..9, 0: with the left Alt on the primary monitor, with the right Alt on the second monitor |
+| `alt+shift+1` .. `alt+shift+0` | Move the focused window to that layer of that monitor and follow it |
 | `alt+v` | Toggle the split between side by side and stacked |
 | `alt+h/j/k/l` or arrows | Focus left / down / up / right (crosses to the next monitor at the edge) |
 | `alt+shift+h/j/k/l` or arrows | Move the window left / down / up / right |
@@ -45,6 +45,8 @@ If winmgr is ever killed while windows are hidden on other layers, run `winmgr r
 | `alt+shift+t` | Retile (pick up any windows that were missed) |
 | `alt+shift+r` | Reload the configuration |
 | `alt+shift+e` | Exit and restore all windows |
+
+Only the layer keys care which Alt is held; every other key works the same with either. With one monitor both Alts mean that monitor, and with more than two the right Alt means the first one that is not the primary, left to right. Set `alt_picks_screen = false` under `[general]` to have layer keys act on the focused monitor instead, which you will want if your keyboard layout types characters with AltGr and a digit.
 
 With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there, drag a window edge to resize the split. Click a layer number in the bar to switch to it.
 
@@ -144,7 +146,7 @@ layer = 9
 ## Known limits
 
 - Windows of apps running as administrator cannot be moved; they float.
-- Windows on hidden layers are parked just off-screen, so they stay in the taskbar and Alt-Tab. Activating one there shows its layer.
+- Windows on hidden layers are sent behind the layer that is showing and keep their place. They show through the gaps between tiles, and in full on a layer with nothing in front of them. They stay in the taskbar and Alt-Tab; activating one, or clicking a part that shows, brings its layer up. Set `hide_method = "offscreen"` to move them just past the screen edge instead, or `"hide"` to hide them outright.
 - Windows' own Snap (Win+arrows, snap layouts) fights with tiling. Turning Snap off in Settings is recommended.
 - Pinned routing reads the taskbar through UI Automation. If a Windows update changes the taskbar's structure, clicking pins stops routing until winmgr is updated; Win+N keeps working because it does not depend on that.
 

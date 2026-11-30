@@ -36,7 +36,8 @@ use crate::bar::Bar;
 use crate::highlight::Highlight;
 use crate::config::{self, Config};
 use crate::keys::{
-    digit_for_vk, layer_index_for_digit, parse_command, Command, Hotkey, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN,
+    digit_for_vk, layer_index_for_digit, parse_command, Command, Hotkey, Screen, MOD_ALT, MOD_CTRL, MOD_SHIFT,
+    MOD_WIN,
 };
 use crate::log;
 use crate::pinned::Pin;
@@ -88,6 +89,8 @@ struct KeyTable {
     /// Keys whose key-down was swallowed; their key-up is swallowed too.
     swallowed: HashSet<u32>,
     pinned_enabled: bool,
+    /// Which Alt key is held decides the monitor a layer key acts on.
+    alt_picks_screen: bool,
 }
 
 struct App {
@@ -197,6 +200,12 @@ fn current_mods() -> u8 {
     m
 }
 
+const VK_RIGHT_ALT: u16 = 0xA5;
+
+fn layer_command(cmd: Command) -> bool {
+    matches!(cmd, Command::FocusWorkspace(_) | Command::MoveToWorkspace(_))
+}
+
 fn is_modifier(vk: u32) -> bool {
     matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
@@ -242,7 +251,22 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             return false;
         }
-        match k.map.get(&Hotkey { mods, vk }).copied() {
+        let right_alt = k.alt_picks_screen && key_down(VK_RIGHT_ALT);
+        let mut found = k.map.get(&Hotkey { mods, vk }).copied();
+        if found.is_none() && right_alt && mods & MOD_CTRL != 0 {
+            // On keyboard layouts where the right Alt is AltGr, Windows
+            // reports it as Ctrl+Alt. Read it as plain Alt for the layer keys.
+            found = k.map.get(&Hotkey { mods: mods & !MOD_CTRL, vk }).copied().filter(|c| layer_command(*c));
+        }
+        if k.alt_picks_screen && mods & MOD_ALT != 0 {
+            let screen = if right_alt { Screen::Secondary } else { Screen::Primary };
+            found = found.map(|cmd| match cmd {
+                Command::FocusWorkspace(layer) => Command::FocusLayerOn(screen, layer),
+                Command::MoveToWorkspace(layer) => Command::MoveToLayerOn(screen, layer),
+                other => other,
+            });
+        }
+        match found {
             Some(cmd) => {
                 k.swallowed.insert(vk);
                 push(Msg::Command(cmd));
@@ -516,12 +540,17 @@ fn bar_tick() {
 }
 
 fn apply_config_side_effects(cfg: &Config) {
-    platform::set_hide_method(if cfg.general.hide_method == "hide" { HideMethod::Hide } else { HideMethod::Offscreen });
+    platform::set_hide_method(match cfg.general.hide_method.as_str() {
+        "hide" => HideMethod::Hide,
+        "offscreen" => HideMethod::Offscreen,
+        _ => HideMethod::Behind,
+    });
     let map = cfg.keymap().unwrap_or_default();
     KEYS.with(|k| {
         let mut k = k.borrow_mut();
         k.map = map;
         k.pinned_enabled = cfg.pinned.enabled;
+        k.alt_picks_screen = cfg.general.alt_picks_screen;
     });
 }
 
