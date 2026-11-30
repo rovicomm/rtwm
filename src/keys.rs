@@ -46,6 +46,8 @@ pub enum Command {
     MoveToWorkspace(usize),
     ToggleDirection,
     Focus(Side),
+    /// Focus the next (+1) or previous (-1) window on the layer, floats included.
+    Cycle(i32),
     Move(Side),
     ToggleFloating,
     Close,
@@ -169,7 +171,11 @@ pub fn parse_command(s: &str) -> Result<Command, String> {
         "focus_workspace" | "focus_layer" => Command::FocusWorkspace(parse_layer(arg, &name)?),
         "move_to_workspace" | "move_to_layer" => Command::MoveToWorkspace(parse_layer(arg, &name)?),
         "toggle_direction" | "toggle_tiling_direction" => Command::ToggleDirection,
-        "focus" => Command::Focus(arg.and_then(parse_side).ok_or("'focus' needs left|right|up|down")?),
+        "focus" => match arg {
+            Some("next") => Command::Cycle(1),
+            Some("prev") | Some("previous") => Command::Cycle(-1),
+            _ => Command::Focus(arg.and_then(parse_side).ok_or("'focus' needs left|right|up|down|next|prev")?),
+        },
         "move" => Command::Move(arg.and_then(parse_side).ok_or("'move' needs left|right|up|down")?),
         "toggle_floating" => Command::ToggleFloating,
         "close" => Command::Close,
@@ -243,6 +249,8 @@ mod tests {
         assert_eq!(parse_command("focus_workspace 1").unwrap(), Command::FocusWorkspace(0));
         assert_eq!(parse_command("move_to_workspace 0").unwrap(), Command::MoveToWorkspace(9));
         assert_eq!(parse_command("focus left").unwrap(), Command::Focus(Side::Left));
+        assert_eq!(parse_command("focus next").unwrap(), Command::Cycle(1));
+        assert_eq!(parse_command("focus prev").unwrap(), Command::Cycle(-1));
         assert_eq!(parse_command("move down").unwrap(), Command::Move(Side::Down));
         assert_eq!(parse_command("toggle_direction").unwrap(), Command::ToggleDirection);
         assert_eq!(parse_command("focus_monitor next").unwrap(), Command::FocusMonitor(1));

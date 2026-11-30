@@ -55,6 +55,8 @@ pub trait Sys {
     /// Hide (`true`) or show a window without the app noticing.
     fn cloak(&mut self, win: WinId, on: bool);
     fn focus(&mut self, win: WinId);
+    /// Keep the window above all normal windows (`true`) or stop doing so.
+    fn set_topmost(&mut self, win: WinId, on: bool);
     /// Give focus to the desktop so no hidden window keeps keyboard input.
     fn focus_desktop(&mut self);
     fn close(&mut self, win: WinId);
@@ -128,6 +130,8 @@ pub struct Managed {
     pub monitor: usize,
     pub layer: usize,
     pub floating: bool,
+    /// Floated by the toggle key: centred and kept above the tiles.
+    pub raised: bool,
     pub minimized: bool,
     pub cloaked: bool,
     /// The tile we last asked for.
@@ -232,7 +236,7 @@ impl Wm {
     pub fn tiling_area(&self, mon: usize) -> Rect {
         let m = &self.monitors[mon];
         let mut area = m.info.work.shrink(self.cfg.general.outer_gap.max(0));
-        if self.cfg.bar.enabled && m.info.primary {
+        if self.cfg.bar.enabled && self.cfg.bar.reserve_space && m.info.primary {
             // The bar scales with the monitor, so the room left for it must too.
             let top = self.cfg.general.top_gap.max(0) * m.info.dpi.max(96) as i32 / 96;
             area = area.shrink_ltrb(0, top, 0, 0);
@@ -506,6 +510,7 @@ impl Wm {
                 monitor: mon,
                 layer,
                 floating,
+                raised: false,
                 minimized,
                 cloaked: false,
                 target: None,
@@ -972,6 +977,25 @@ impl Wm {
                     self.refocus(sys, other);
                 }
             }
+            Command::Cycle(step) => {
+                let mon = self.focused_monitor;
+                let l = &self.monitors[mon].layers[self.monitors[mon].active];
+                let mut order = l.tree.windows();
+                order.extend(l.floating.iter().copied());
+                if !order.is_empty() {
+                    let next = match self.focused.and_then(|f| order.iter().position(|w| *w == f)) {
+                        Some(i) => order[(i as i32 + step).rem_euclid(order.len() as i32) as usize],
+                        None => order[0],
+                    };
+                    self.focused = Some(next);
+                    if self.is_tiled(next) {
+                        let active = self.monitors[mon].active;
+                        self.monitors[mon].layers[active].last_focused = Some(next);
+                    }
+                    sys.focus(next);
+                    self.changed = true;
+                }
+            }
             Command::Move(side) => {
                 let mon = self.focused_monitor;
                 let active = self.monitors[mon].active;
@@ -992,16 +1016,32 @@ impl Wm {
                     return Outcome::Continue;
                 };
                 if self.windows[&win].floating {
+                    // Back into the tiling.
                     self.detach(win);
-                    if let Some(w) = self.windows.get_mut(&win) {
+                    let was_raised = self.windows.get_mut(&win).is_some_and(|w| {
                         w.floating = false;
                         w.target = None;
+                        std::mem::take(&mut w.raised)
+                    });
+                    if was_raised {
+                        sys.set_topmost(win, false);
                     }
                     self.attach(win, None);
                     let (m, l) = (self.windows[&win].monitor, self.windows[&win].layer);
                     self.monitors[m].layers[l].last_focused = Some(win);
                 } else {
+                    // Out of the tiling: centred on its monitor, above the tiles.
+                    let work = self.monitors[self.windows[&win].monitor].info.work;
+                    let f = self.cfg.floating.center_fraction.clamp(0.2, 1.0);
+                    let (w, h) = ((work.w as f32 * f).round() as i32, (work.h as f32 * f).round() as i32);
+                    let rect = Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h);
                     self.float_window(win);
+                    if sys.set_rect(win, rect) {
+                        sys.set_topmost(win, true);
+                        if let Some(m) = self.windows.get_mut(&win) {
+                            m.raised = true;
+                        }
+                    }
                 }
                 self.apply(sys);
                 self.changed = true;
@@ -1065,6 +1105,9 @@ impl Wm {
         let wins: Vec<WinId> = self.windows.keys().copied().collect();
         for win in wins {
             self.set_cloak(sys, win, false);
+            if self.windows.get_mut(&win).is_some_and(|w| std::mem::take(&mut w.raised)) {
+                sys.set_topmost(win, false);
+            }
             sys.restore(win);
         }
     }

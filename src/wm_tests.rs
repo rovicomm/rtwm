@@ -25,6 +25,7 @@ struct FakeWin {
     set_rect_calls: u32,
     /// The system refuses to move this window (elevated process).
     immovable: bool,
+    topmost: bool,
 }
 
 #[derive(Default)]
@@ -78,6 +79,7 @@ impl Fake {
                 min_w: 0,
                 set_rect_calls: 0,
                 immovable: false,
+                topmost: false,
             },
         );
         self.order.insert(0, id);
@@ -144,6 +146,11 @@ impl Sys for Fake {
     }
     fn focus(&mut self, win: WinId) {
         self.fg = win;
+    }
+    fn set_topmost(&mut self, win: WinId, on: bool) {
+        if let Some(w) = self.wins.get_mut(&win) {
+            w.topmost = on;
+        }
     }
     fn focus_desktop(&mut self) {
         self.fg = 0;
@@ -232,8 +239,9 @@ fn close(wm: &mut Wm, sys: &mut Fake, id: WinId, next_fg: WinId) {
     }
 }
 
-// Primary tiling area with defaults: work 2048x1104, outer gap 8, top gap 30.
-const AREA: Rect = Rect::new(8, 38, 2032, 1058);
+// Primary tiling area with defaults: work 2048x1104, outer gap 8. The bar is
+// drawn over the windows, so no space is kept free for it.
+const AREA: Rect = Rect::new(8, 8, 2032, 1088);
 
 #[test]
 fn first_window_fills_the_tiling_area() {
@@ -945,4 +953,102 @@ fn window_restored_from_minimized_on_a_hidden_layer_brings_that_layer_up() {
     assert_eq!(wm.monitors[0].active, 0);
     assert!(!sys.cloaked(1) && !sys.cloaked(2));
     assert_eq!(sys.frame(1).w + 8 + sys.frame(2).w, AREA.w);
+}
+
+#[test]
+fn bar_space_is_reserved_only_when_asked() {
+    let mut sys = Fake::two_monitors();
+    let cfg = Config::parse("[bar]\nreserve_space = true").unwrap();
+    let mut wm = Wm::new(cfg, &mut sys);
+    assert_eq!(wm.tiling_area(0), Rect::new(8, 38, 2032, 1058), "tiles stop below the bar");
+    assert_eq!(wm.tiling_area(1), Rect::new(-1912, 8, 1904, 1016), "only on the bar's monitor");
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    assert_eq!(sys.frame(1).y, 38);
+
+    let (wm, _) = setup();
+    assert_eq!(wm.tiling_area(0).y, 8, "by default tiles use the full height");
+}
+
+#[test]
+fn toggle_floats_the_window_centred_above_the_others_and_back() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    let tiled = (sys.frame(1), sys.frame(2));
+
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    // 60% of the 2048x1104 work area, centred.
+    assert_eq!(sys.frame(2), Rect::new(409, 221, 1229, 662));
+    assert!(sys.wins[&2].topmost, "kept above the tiled windows");
+    assert!(wm.windows[&2].floating && wm.windows[&2].raised);
+    assert_eq!(sys.frame(1), AREA, "the remaining window takes the whole layer");
+
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    assert!(!sys.wins[&2].topmost);
+    assert!(!wm.windows[&2].floating && !wm.windows[&2].raised);
+    assert_eq!((sys.frame(1), sys.frame(2)), tiled, "back to the same split");
+}
+
+#[test]
+fn centred_float_follows_the_configured_fraction_and_its_own_monitor() {
+    let mut sys = Fake::two_monitors();
+    let cfg = Config::parse("[floating]\ncenter_fraction = 0.5").unwrap();
+    let mut wm = Wm::new(cfg, &mut sys);
+    wm.handle_command(&mut sys, Command::FocusMonitor(-1));
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_LEFT));
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    // Half of the left monitor's 1920x1032 work area, centred on it.
+    assert_eq!(sys.frame(1), Rect::new(-1440, 258, 960, 516));
+}
+
+#[test]
+fn centred_float_hides_with_its_layer_and_is_released_on_exit() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    wm.handle_command(&mut sys, Command::FocusWorkspace(4));
+    assert!(sys.cloaked(1));
+    wm.handle_command(&mut sys, Command::FocusWorkspace(0));
+    assert!(!sys.cloaked(1));
+    assert!(sys.wins[&1].topmost);
+    wm.restore_all(&mut sys);
+    assert!(!sys.wins[&1].topmost, "exit never leaves a window stuck on top");
+    assert_eq!(sys.frame(1), ON_PRIMARY);
+}
+
+#[test]
+fn natural_floats_are_not_raised_or_moved_by_winmgr() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, dialog(1, Rect::new(800, 450, 420, 180)));
+    assert!(!wm.windows[&2].raised);
+    assert!(!sys.wins[&2].topmost);
+    assert_eq!(sys.frame(2), Rect::new(800, 450, 420, 180));
+}
+
+#[test]
+fn cycle_visits_tiled_windows_then_floats_and_wraps() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    open(&mut wm, &mut sys, 3, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::ToggleFloating); // 3 floats, centred
+    assert_eq!(sys.fg, 3);
+    // Order on the layer: tiled 1, 2, then the float 3.
+    wm.handle_command(&mut sys, Command::Cycle(1));
+    assert_eq!(sys.fg, 1, "wraps from the float to the first tile");
+    wm.handle_command(&mut sys, Command::Cycle(1));
+    assert_eq!(sys.fg, 2);
+    wm.handle_command(&mut sys, Command::Cycle(1));
+    assert_eq!(sys.fg, 3, "the float is reachable from the keyboard");
+    wm.handle_command(&mut sys, Command::Cycle(-1));
+    assert_eq!(sys.fg, 2);
+    assert_eq!(wm.focused, Some(2));
+}
+
+#[test]
+fn cycle_on_an_empty_layer_does_nothing() {
+    let (mut wm, mut sys) = setup();
+    wm.handle_command(&mut sys, Command::Cycle(1));
+    assert_eq!(wm.focused, None);
 }

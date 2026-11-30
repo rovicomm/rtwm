@@ -17,6 +17,7 @@ pub struct Config {
     pub general: General,
     pub floating: Floating,
     pub bar: Bar,
+    pub highlight: Highlight,
     pub pinned: Pinned,
     pub rules: Vec<Rule>,
     /// chord -> command. Merged over the built-in defaults; the value "none"
@@ -52,6 +53,9 @@ pub struct Floating {
     pub min_tile_height: i32,
     /// What to do when a tiled app keeps moving itself: "float" or "retile".
     pub on_self_move: String,
+    /// Size of a window floated with the toggle key, as a fraction of the
+    /// monitor's width and height.
+    pub center_fraction: f32,
     pub extra_float_classes: Vec<String>,
     pub extra_float_exes: Vec<String>,
     pub extra_ignore_classes: Vec<String>,
@@ -64,6 +68,7 @@ impl Default for Floating {
             min_tile_width: 500,
             min_tile_height: 350,
             on_self_move: "float".into(),
+            center_fraction: 0.6,
             extra_float_classes: Vec::new(),
             extra_float_exes: Vec::new(),
             extra_ignore_classes: Vec::new(),
@@ -75,6 +80,9 @@ impl Default for Floating {
 #[serde(default, deny_unknown_fields)]
 pub struct Bar {
     pub enabled: bool,
+    /// Keep tiles below the bar. When false (default) tiles use the full
+    /// height and the bar is drawn over them.
+    pub reserve_space: bool,
     /// Height in pixels at 100% scaling.
     pub height: i32,
     /// Distance from the top of the work area.
@@ -94,17 +102,36 @@ impl Default for Bar {
     fn default() -> Self {
         Self {
             enabled: true,
+            reserve_space: false,
             height: 24,
             y_offset: 3,
             font: "Segoe UI".into(),
             font_size: 13.0,
             time_format: "%a %d %b  %H:%M".into(),
-            background: "#1e1e2eee".into(),
-            foreground: "#cdd6f4".into(),
-            active: "#89b4fa".into(),
-            occupied: "#a6adc8".into(),
-            empty: "#585b70".into(),
+            background: "#0e1420d9".into(),
+            foreground: "#dce6f5".into(),
+            active: "#2ab4ff".into(),
+            occupied: "#7fc4ee".into(),
+            empty: "#566076".into(),
         }
+    }
+}
+
+/// The outline drawn around the focused window.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Highlight {
+    pub enabled: bool,
+    pub color: String,
+    /// Line thickness in pixels at 100% scaling.
+    pub width: i32,
+    /// How far the soft glow reaches beyond the line, in pixels. 0 turns it off.
+    pub glow: i32,
+}
+
+impl Default for Highlight {
+    fn default() -> Self {
+        Self { enabled: true, color: "#2ab4ff".into(), width: 2, glow: 8 }
     }
 }
 
@@ -246,8 +273,10 @@ fn default_keybindings() -> BTreeMap<String, String> {
         ("alt+shift+down", "move down"),
         ("alt+shift+up", "move up"),
         ("alt+shift+right", "move right"),
-        ("alt+shift+space", "toggle_floating"),
-        ("alt+shift+q", "close"),
+        ("alt+t", "toggle_floating"),
+        ("alt+w", "close"),
+        ("alt+n", "focus next"),
+        ("alt+p", "focus prev"),
         ("alt+shift+r", "reload"),
         ("alt+shift+e", "exit"),
         ("alt+comma", "focus_monitor prev"),
@@ -284,6 +313,13 @@ impl Config {
         self.keymap()?;
         for c in [&self.bar.background, &self.bar.foreground, &self.bar.active, &self.bar.occupied, &self.bar.empty] {
             parse_color(c)?;
+        }
+        parse_color(&self.highlight.color)?;
+        if !(1..=12).contains(&self.highlight.width) || !(0..=40).contains(&self.highlight.glow) {
+            return Err("highlight.width must be 1..12 and highlight.glow 0..40".into());
+        }
+        if !(0.2..=1.0).contains(&self.floating.center_fraction) {
+            return Err(format!("floating.center_fraction must be between 0.2 and 1.0, got {}", self.floating.center_fraction));
         }
         if !matches!(self.general.hide_method.as_str(), "offscreen" | "hide") {
             return Err(format!("general.hide_method must be 'offscreen' or 'hide', got '{}'", self.general.hide_method));
@@ -417,6 +453,17 @@ mod tests {
         assert_eq!(km[&Hotkey { mods: MOD_ALT, vk: 0x31 }], Command::FocusWorkspace(0));
         assert_eq!(km[&Hotkey { mods: MOD_ALT | MOD_SHIFT, vk: 0x30 }], Command::MoveToWorkspace(9));
         assert_eq!(km[&Hotkey { mods: MOD_ALT, vk: 0x48 }], Command::Focus(Side::Left));
+        assert_eq!(km[&parse_hotkey("alt+w").unwrap()], Command::Close);
+        assert_eq!(km[&parse_hotkey("alt+t").unwrap()], Command::ToggleFloating);
+        assert_eq!(km[&parse_hotkey("alt+n").unwrap()], Command::Cycle(1));
+        assert_eq!(km[&parse_hotkey("alt+p").unwrap()], Command::Cycle(-1));
+        // The old chords are free again, and closing needs no shift.
+        assert!(!km.contains_key(&parse_hotkey("alt+shift+q").unwrap()));
+        assert!(!km.contains_key(&parse_hotkey("alt+shift+w").unwrap()));
+        assert!(!km.contains_key(&parse_hotkey("alt+shift+space").unwrap()));
+        assert!(!c.bar.reserve_space, "the bar overlays windows by default");
+        assert_eq!(c.floating.center_fraction, 0.6);
+        assert!(c.highlight.enabled);
     }
 
     #[test]
@@ -427,6 +474,13 @@ mod tests {
         assert_eq!(shipped.general.top_gap, builtin.general.top_gap);
         assert_eq!(shipped.floating.settle_ms, builtin.floating.settle_ms);
         assert_eq!(shipped.bar.time_format, builtin.bar.time_format);
+        assert_eq!(shipped.bar.reserve_space, builtin.bar.reserve_space);
+        assert_eq!(shipped.bar.background, builtin.bar.background);
+        assert_eq!(shipped.bar.active, builtin.bar.active);
+        assert_eq!(shipped.highlight.color, builtin.highlight.color);
+        assert_eq!(shipped.highlight.width, builtin.highlight.width);
+        assert_eq!(shipped.highlight.glow, builtin.highlight.glow);
+        assert_eq!(shipped.floating.center_fraction, builtin.floating.center_fraction);
         assert_eq!(shipped.pinned.hint_timeout_ms, builtin.pinned.hint_timeout_ms);
         assert_eq!(shipped.keymap().unwrap(), builtin.keymap().unwrap());
     }
@@ -459,6 +513,10 @@ mod tests {
         assert!(Config::parse("[[rules]]\naction = \"float\"").is_err());
         assert!(Config::parse("[[rules]]\nclass = \"X\"").is_err());
         assert!(Config::parse("[general]\nno_such_key = 1").is_err());
+        assert!(Config::parse("[highlight]\ncolor = \"sky\"").is_err());
+        assert!(Config::parse("[highlight]\nwidth = 0").is_err());
+        assert!(Config::parse("[floating]\ncenter_fraction = 1.5").is_err());
+        assert!(Config::parse("[bar]\nreserve_space = true\n[highlight]\nglow = 0").is_ok());
         assert!(Config::parse("this is not toml").is_err());
     }
 

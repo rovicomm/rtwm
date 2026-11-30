@@ -10,7 +10,9 @@ mod autostart;
 mod bar;
 mod classify;
 mod config;
+mod draw;
 mod geometry;
+mod highlight;
 mod keys;
 mod logging;
 mod pinned;
@@ -47,7 +49,8 @@ OPTIONS
 
 Default keys: alt+1..0 switch layer, alt+shift+1..0 move window to layer,
 alt+v toggle split direction, alt+h/j/k/l focus, alt+shift+h/j/k/l move,
-alt+shift+space float, alt+shift+q close, alt+shift+r reload, alt+shift+e exit.
+alt+n / alt+p next / previous window, alt+t float centred and back,
+alt+w close, alt+shift+r reload, alt+shift+e exit.
 ";
 
 /// A GUI-subsystem program has no console of its own. Borrow the parent's so

@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW,
     GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
     IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
-    ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
+    ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER,
     SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WM_CLOSE,
 };
@@ -51,6 +51,8 @@ const SW_MINIMIZE_CMDS: [u32; 3] = [2, 6, 7];
 static PLACEMENTS: Mutex<Option<HashMap<isize, WINDOWPLACEMENT>>> = Mutex::new(None);
 /// Windows winmgr has moved at least once (only those are put back).
 static MOVED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
+/// Windows winmgr has made topmost (centred floats).
+static RAISED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 /// Windows winmgr is currently hiding.
 static HIDDEN: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 
@@ -403,6 +405,7 @@ pub fn forget(win: WinId) {
     with(&MOVED, |m| m.remove(&win));
     with(&HIDDEN, |h| h.remove(&win));
     with(&PARKED, |p| p.remove(&win));
+    with(&RAISED, |r| r.remove(&win));
 }
 
 /// How windows on hidden layers are hidden.
@@ -540,6 +543,12 @@ pub fn emergency_restore() {
             }
         }
     }
+    let raised: Vec<isize> = with(&RAISED, |r| r.iter().copied().collect());
+    for win in raised {
+        if is_window(win) {
+            set_topmost(win, false);
+        }
+    }
     let moved: Vec<isize> = with(&MOVED, |m| m.drain().collect());
     let placements: HashMap<isize, WINDOWPLACEMENT> = with(&PLACEMENTS, std::mem::take);
     for win in moved {
@@ -610,6 +619,28 @@ pub fn focus(win: WinId) {
     }
 }
 
+/// Keep a window above all normal windows, or stop doing so.
+pub fn set_topmost(win: WinId, on: bool) {
+    with(&RAISED, |r| {
+        if on {
+            r.insert(win);
+        } else {
+            r.remove(&win);
+        }
+    });
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd(win),
+            Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+    }
+}
+
 pub fn focus_desktop() {
     let shell = unsafe { GetShellWindow() };
     if !shell.is_invalid() {
@@ -663,6 +694,9 @@ impl Sys for WinSys {
     }
     fn focus(&mut self, win: WinId) {
         focus(win)
+    }
+    fn set_topmost(&mut self, win: WinId, on: bool) {
+        set_topmost(win, on)
     }
     fn focus_desktop(&mut self) {
         focus_desktop()

@@ -4,7 +4,8 @@ A small tiling window manager for Windows 11, in the spirit of GlazeWM + Zebar.
 
 - **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by winmgr.
 - **Tiling**: a new window takes half of the focused window's space.
-- **Top bar**: a small pill at the top centre showing the layers and the date and time.
+- **Top bar**: a small translucent pill at the top centre showing the layers and the date and time, drawn over your windows.
+- **Focus highlight**: a thin glowing blue outline around the active window.
 - **Pinned apps**: the app pinned at taskbar position N opens on layer N of the primary monitor.
 - **Hands off**: dialogs, popups, installers and save/close prompts are never tiled, moved or resized.
 
@@ -29,8 +30,9 @@ If winmgr is ever killed while windows are hidden on other layers, run `winmgr r
 | `alt+v` | Toggle the split between side by side and stacked |
 | `alt+h/j/k/l` or arrows | Focus left / down / up / right (crosses to the next monitor at the edge) |
 | `alt+shift+h/j/k/l` or arrows | Move the window left / down / up / right |
-| `alt+shift+space` | Toggle floating |
-| `alt+shift+q` | Close the window |
+| `alt+n` / `alt+p` | Focus the next / previous window on the layer, floats included |
+| `alt+t` | Float the window centred above the others (60% of the screen), and back |
+| `alt+w` | Close the window |
 | `alt+comma` / `alt+period` | Focus previous / next monitor |
 | `alt+shift+comma` / `alt+shift+period` | Move the window to the previous / next monitor |
 | `alt+ctrl+h/l/j/k` | Resize narrower / wider / taller / shorter |
@@ -58,7 +60,7 @@ With the mouse: drag a tiled window onto another to swap them, drag it to the ot
 
 Maximized and fullscreen windows are left alone and return to their tile when restored.
 
-`alt+shift+space` overrides the decision either way, and rules in the config make it permanent.
+`alt+t` overrides the decision either way: a tiled window becomes a centred float kept above the tiles, and any floating window goes into the tiling. Rules in the config make a choice permanent.
 
 ## Pinned apps
 
@@ -83,6 +85,17 @@ A file with an error is rejected with a message, and the previous settings stay 
 [general]
 inner_gap = 8
 outer_gap = 8
+
+[bar]
+reserve_space = true      # keep windows below the bar instead of drawing it over them
+
+[highlight]
+color = "#2ab4ff"
+width = 2
+glow = 8                  # 0 for a plain line
+
+[floating]
+center_fraction = 0.6     # size of an alt+t float
 
 [pinned.overrides]
 "msedge.exe" = 1          # always layer 1, whatever the taskbar order

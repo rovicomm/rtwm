@@ -110,6 +110,7 @@ const IGNORE_CLASSES: &[&str] = &[
     "EdgeUiInputTopWndClass",
     "LockScreenBackstopFrame",
     "winmgr_bar",
+    "winmgr_highlight",
     "winmgr_msg",
 ];
 

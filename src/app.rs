@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::bar::Bar;
+use crate::highlight::Highlight;
 use crate::config::{self, Config};
 use crate::keys::{
     digit_for_vk, layer_index_for_digit, parse_command, Command, Hotkey, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN,
@@ -93,6 +94,7 @@ struct App {
     wm: Wm,
     sys: WinSys,
     bar: Option<Bar>,
+    highlight: Option<Highlight>,
     config_path: PathBuf,
     no_bar: bool,
 }
@@ -406,6 +408,7 @@ fn after_dispatch() {
             }
         }
         app.refresh_bar();
+        app.refresh_highlight();
     });
 }
 
@@ -433,6 +436,41 @@ impl App {
             }
         }
         self.wm.changed = false;
+    }
+
+    /// Outline the focused window, if it is one winmgr manages and it is
+    /// actually in front and not maximized or fullscreen.
+    fn refresh_highlight(&mut self) {
+        let Some(hl) = self.highlight.as_mut() else { return };
+        let wm = &self.wm;
+        let target = wm.focused.and_then(|win| {
+            let w = wm.windows.get(&win)?;
+            if w.minimized
+                || w.cloaked
+                || platform::foreground() != win
+                || platform::is_minimized(win)
+                || platform::is_maximized(win)
+            {
+                return None;
+            }
+            let frame = platform::frame_rect_raw(win)?;
+            let mon = &wm.monitors[wm.monitor_at(frame.center())].info;
+            if frame.w >= mon.rect.w && frame.h >= mon.rect.h {
+                return None;
+            }
+            Some((win, frame, mon.dpi))
+        });
+        hl.update(target);
+    }
+
+    fn make_highlight(&mut self) {
+        self.highlight = None;
+        if self.wm.cfg.highlight.enabled {
+            self.highlight = Highlight::create(&self.wm.cfg.highlight);
+            if self.highlight.is_none() {
+                log!("could not create the focus highlight window");
+            }
+        }
     }
 
     fn make_bar(&mut self) {
@@ -504,6 +542,7 @@ fn reload() {
             with_app(|app| {
                 app.wm.set_config(&mut app.sys, cfg);
                 app.make_bar();
+                app.make_highlight();
             });
             refresh_pins();
             log!("configuration reloaded from {}", path.display());
@@ -522,6 +561,7 @@ fn shutdown() {
     }
     let restored = with_app(|app| {
         app.bar = None;
+        app.highlight = None;
         app.wm.restore_all(&mut app.sys);
     });
     if restored.is_none() {
@@ -616,8 +656,9 @@ pub fn run(opts: Options) -> Result<(), String> {
             wm.windows.len(),
             wm.windows.values().filter(|w| !w.floating).count()
         );
-        let mut app = App { wm, sys, bar: None, config_path: opts.config_path, no_bar: opts.no_bar };
+        let mut app = App { wm, sys, bar: None, highlight: None, config_path: opts.config_path, no_bar: opts.no_bar };
         app.make_bar();
+        app.make_highlight();
         APP.with(|a| *a.borrow_mut() = Some(app));
         SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
         tray::add(hwnd);
