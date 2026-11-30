@@ -23,6 +23,11 @@ const REFIX_WINDOW_MS: u64 = 1500;
 const TOLERANCE: i32 = 2;
 /// How long after the terminal key a new terminal window is opened floating.
 const TERMINAL_HINT_MS: u64 = 8000;
+/// How long after a display change Windows may still be moving windows about
+/// on its own; a tile that moves in this time is put back, never floated.
+const DISPLAY_SETTLE_MS: u64 = 3000;
+/// Delay before checking once more that everything is where it belongs.
+const DISPLAY_RECHECK_MS: u64 = 1500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorInfo {
@@ -56,6 +61,9 @@ pub trait Sys {
     fn set_rect(&mut self, win: WinId, rect: Rect) -> bool;
     /// Hide (`true`) or show a window without the app noticing.
     fn cloak(&mut self, win: WinId, on: bool);
+    /// The monitor layout changed: make sure every hidden window is still
+    /// out of sight.
+    fn reseat_hidden(&mut self);
     fn focus(&mut self, win: WinId);
     /// Keep the window above all normal windows (`true`) or stop doing so.
     fn set_topmost(&mut self, win: WinId, on: bool);
@@ -137,6 +145,9 @@ pub struct Managed {
     pub app_id: String,
     pub owner: WinId,
     pub monitor: usize,
+    /// Device name of the monitor this window was on when that monitor went
+    /// away; it goes back there when the monitor returns.
+    pub home: Option<String>,
     pub layer: usize,
     pub floating: bool,
     /// Floated by the toggle key: centred and kept above the tiles.
@@ -165,6 +176,13 @@ pub struct Wm {
     pub cfg: Config,
     policy: Policy,
     pub monitors: Vec<Monitor>,
+    /// Monitors that went away (switched off, unplugged), by device name,
+    /// kept so their layout can be restored when they come back.
+    away: HashMap<String, Monitor>,
+    /// Until this time Windows may still be rearranging after a display change.
+    display_settle_until: u64,
+    /// When to check once more that a display change left everything in place.
+    display_recheck: Option<u64>,
     pub windows: HashMap<WinId, Managed>,
     pub focused_monitor: usize,
     pub focused: Option<WinId>,
@@ -217,6 +235,9 @@ impl Wm {
             policy: cfg.policy(),
             cfg,
             monitors,
+            away: HashMap::new(),
+            display_settle_until: 0,
+            display_recheck: None,
             windows: HashMap::new(),
             focused_monitor,
             focused: None,
@@ -284,7 +305,7 @@ impl Wm {
 
     /// Earliest time `Event::Tick` needs to run, if anything is waiting.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.pending.values().chain(self.refix.values()).copied().min()
+        self.pending.values().chain(self.refix.values()).chain(self.display_recheck.iter()).copied().min()
     }
 
     /// Whether windows of `layer` are on screen on monitor `mon`: the layer
@@ -309,25 +330,10 @@ impl Wm {
     /// Move every tiled window on a visible layer to its tile, touching only
     /// windows whose tile changed.
     pub fn apply(&mut self, sys: &mut dyn Sys) {
-        let gap = self.cfg.general.inner_gap.max(0);
         let mut immovable: Vec<WinId> = Vec::new();
         for mi in 0..self.monitors.len() {
-            let area = self.tiling_area(mi);
             let active = self.monitors[mi].active;
-            let layout = self.monitors[mi].layers[active].tree.layout(area, gap);
-            for (win, rect) in layout {
-                let Some(w) = self.windows.get_mut(&win) else { continue };
-                if w.fullscreen || w.target == Some(rect) {
-                    continue; // a full-screen window keeps its tile reserved
-                }
-                if !sys.set_rect(win, rect) {
-                    immovable.push(win);
-                    continue;
-                }
-                w.target = Some(rect);
-                w.accepted = sys.frame_rect(win).or(Some(rect));
-                w.zoomed = false;
-            }
+            self.apply_layer(sys, mi, active, &mut immovable);
         }
         if !immovable.is_empty() {
             // Windows the system will not let us move cannot hold a tile:
@@ -336,6 +342,48 @@ impl Wm {
                 self.float_window(win);
             }
             self.apply(sys);
+        }
+    }
+
+    /// Move the tiled windows of one layer to their tiles. Windows the system
+    /// refuses to move are added to `immovable`.
+    fn apply_layer(&mut self, sys: &mut dyn Sys, mon: usize, layer: usize, immovable: &mut Vec<WinId>) {
+        let gap = self.cfg.general.inner_gap.max(0);
+        let area = self.tiling_area(mon);
+        let showing = self.monitors[mon].active == layer;
+        let layout = self.monitors[mon].layers[layer].tree.layout(area, gap);
+        for (win, rect) in layout {
+            let Some(w) = self.windows.get_mut(&win) else { continue };
+            if w.fullscreen || w.target == Some(rect) {
+                continue; // a full-screen window keeps its tile reserved
+            }
+            if !showing && w.zoomed {
+                continue; // un-maximizing can wait until the layer is shown
+            }
+            if !sys.set_rect(win, rect) {
+                immovable.push(win);
+                continue;
+            }
+            w.target = Some(rect);
+            w.accepted = sys.frame_rect(win).or(Some(rect));
+            w.zoomed = false;
+        }
+    }
+
+    /// Give the windows of the layers that are not showing their tiles too.
+    /// Normally that waits until a layer is shown; after a display change it
+    /// is done at once so no hidden window still belongs to the old layout.
+    fn apply_hidden(&mut self, sys: &mut dyn Sys) {
+        let mut immovable: Vec<WinId> = Vec::new();
+        for mi in 0..self.monitors.len() {
+            for layer in 0..TOTAL_LAYERS {
+                if layer != self.monitors[mi].active {
+                    self.apply_layer(sys, mi, layer, &mut immovable);
+                }
+            }
+        }
+        for win in immovable {
+            self.float_window(win);
         }
     }
 
@@ -550,6 +598,7 @@ impl Wm {
                 app_id: info.app_id.clone(),
                 owner: info.owner,
                 monitor: mon,
+                home: None,
                 layer,
                 floating,
                 raised: false,
@@ -704,6 +753,7 @@ impl Wm {
             if let Some(w) = self.windows.get_mut(m) {
                 w.layer = layer;
                 w.target = None;
+                w.home = None; // placed by hand: it stays here
             }
             self.attach(*m, None);
         }
@@ -796,6 +846,7 @@ impl Wm {
             if let Some(w) = self.windows.get_mut(m) {
                 w.layer = SCRATCH;
                 w.target = None;
+                w.home = None;
             }
             self.attach(*m, None);
         }
@@ -836,6 +887,7 @@ impl Wm {
                 w.monitor = mon;
                 w.layer = layer;
                 w.target = None;
+                w.home = None;
             }
         }
         if restore_tiled {
@@ -960,6 +1012,36 @@ impl Wm {
         if managed_any || !fix.is_empty() {
             self.apply(sys);
         }
+        if self.display_recheck.is_some_and(|t| t <= now) {
+            self.display_recheck = None;
+            self.recheck_after_display_change(sys);
+        }
+    }
+
+    /// A moment after a display change: Windows may have moved windows on its
+    /// own since. Put back any tile that is no longer where it was left and
+    /// make sure the hidden windows are still out of sight.
+    fn recheck_after_display_change(&mut self, sys: &mut dyn Sys) {
+        if self.dragging.is_none() {
+            let moved: Vec<WinId> = self
+                .windows
+                .values()
+                .filter(|w| !w.floating && !w.minimized && !w.cloaked && !w.zoomed && !w.fullscreen)
+                .filter(|w| !sys.is_maximized(w.win))
+                .filter(|w| match (w.accepted, sys.frame_rect(w.win)) {
+                    (Some(a), Some(f)) => !near(a, f),
+                    _ => false,
+                })
+                .map(|w| w.win)
+                .collect();
+            for win in moved {
+                if let Some(w) = self.windows.get_mut(&win) {
+                    w.target = None;
+                }
+            }
+            self.apply(sys);
+        }
+        sys.reseat_hidden();
     }
 
     fn on_foreground(&mut self, sys: &mut dyn Sys, win: WinId) {
@@ -1017,6 +1099,8 @@ impl Wm {
         let fullscreen = frame.w >= mon_rect.w && frame.h >= mon_rect.h;
         let now = sys.now_ms();
         let on_self_move_float = self.cfg.floating.on_self_move == "float";
+        // Right after a display change it is Windows moving things, not the app.
+        let settling = now < self.display_settle_until;
         let w = self.windows.get_mut(&win).expect("checked above");
         if sys.is_maximized(win) || fullscreen {
             // Maximize and fullscreen are the user's call; leave them be.
@@ -1034,7 +1118,7 @@ impl Wm {
             return;
         }
         // The app moved or resized itself.
-        if w.fixes >= 1 && now.saturating_sub(w.last_fix) < REFIX_WINDOW_MS {
+        if !settling && w.fixes >= 1 && now.saturating_sub(w.last_fix) < REFIX_WINDOW_MS {
             // It did so again right after being put back: stop fighting.
             if on_self_move_float {
                 self.float_window(win);
@@ -1097,6 +1181,7 @@ impl Wm {
                 if let Some(w) = self.windows.get_mut(&win) {
                     w.monitor = tmon;
                     w.layer = tlayer;
+                    w.home = None;
                 }
                 self.attach(win, under);
                 self.monitors[tmon].layers[tlayer].last_focused = Some(win);
@@ -1115,9 +1200,12 @@ impl Wm {
         if infos.is_empty() {
             return;
         }
+        let now = sys.now_ms();
         let mut old: Vec<Option<Monitor>> = std::mem::take(&mut self.monitors).into_iter().map(Some).collect();
         let mut index_map: HashMap<usize, usize> = HashMap::new();
         let mut new: Vec<Monitor> = Vec::with_capacity(infos.len());
+        // Indexes (in `new`) of monitors that were away and are back.
+        let mut returned: Vec<usize> = Vec::new();
         for info in infos {
             let found = old.iter().position(|m| m.as_ref().is_some_and(|m| m.info.device == info.device));
             match found {
@@ -1127,29 +1215,137 @@ impl Wm {
                     index_map.insert(i, new.len());
                     new.push(m);
                 }
-                None => new.push(Monitor::new(info)),
+                None => match self.away.remove(&info.device) {
+                    Some(mut m) => {
+                        m.info = info;
+                        returned.push(new.len());
+                        new.push(m);
+                    }
+                    None => new.push(Monitor::new(info)),
+                },
             }
         }
+        // Monitors that went away (a monitor switched off counts): keep their
+        // layout for when they return, and note on each window where it
+        // belongs. The stash is shared between monitors, so it has no home.
+        let mut orphans: Vec<WinId> = Vec::new();
+        for (i, m) in old.into_iter().enumerate() {
+            let Some(m) = m else { continue };
+            for l in &m.layers {
+                orphans.extend(l.tree.windows());
+                orphans.extend(l.floating.iter().copied());
+            }
+            for w in self.windows.values_mut().filter(|w| w.monitor == i && w.layer != SCRATCH) {
+                // A window already waiting for an earlier monitor keeps waiting for that one.
+                w.home.get_or_insert_with(|| m.info.device.clone());
+            }
+            self.away.insert(m.info.device.clone(), m);
+        }
+        orphans.retain(|w| self.windows.contains_key(w));
         self.monitors = new;
         let primary = self.primary();
-        // Windows from monitors that went away move to the primary, same layer.
-        let orphans: Vec<WinId> = self
-            .windows
-            .values()
-            .filter(|w| !index_map.contains_key(&w.monitor))
-            .map(|w| w.win)
-            .collect();
+        // Meanwhile those windows live on the primary, same layer.
         for w in self.windows.values_mut() {
             w.monitor = index_map.get(&w.monitor).copied().unwrap_or(primary);
         }
-        for win in orphans {
-            self.attach(win, None);
+        for win in &orphans {
+            self.attach(*win, None);
+        }
+        for mi in returned {
+            self.restore_monitor(mi);
         }
         self.focused_monitor = self.focused.and_then(|f| self.windows.get(&f)).map(|w| w.monitor).unwrap_or(primary);
         self.invalidate();
+        // Never hide the window the user is looking at.
+        if let Some(w) = self.focused.filter(|f| orphans.contains(f)).and_then(|f| self.windows.get(&f)) {
+            let (m, l, minimized) = (w.monitor, w.layer, w.minimized);
+            if !minimized {
+                self.show_layer(sys, m, l);
+            }
+        }
         self.apply(sys);
+        self.apply_hidden(sys);
+        self.refit_untiled(sys);
         self.sync_cloaks(sys);
+        sys.reseat_hidden();
+        // Windows goes on rearranging for a moment after a monitor returns.
+        self.display_settle_until = now + DISPLAY_SETTLE_MS;
+        self.display_recheck = Some(now + DISPLAY_RECHECK_MS);
         self.changed = true;
+    }
+
+    /// A monitor that was away is back as `self.monitors[mi]`, with the layout
+    /// it had when it left. Bring back the windows that were on it then and
+    /// have not been placed elsewhere by hand since.
+    fn restore_monitor(&mut self, mi: usize) {
+        let device = self.monitors[mi].info.device.clone();
+        let members: Vec<WinId> =
+            self.windows.values().filter(|w| w.home.as_deref() == Some(device.as_str())).map(|w| w.win).collect();
+        // Out of the monitor they waited on.
+        for win in &members {
+            self.detach(*win);
+            if let Some(w) = self.windows.get_mut(win) {
+                w.monitor = mi;
+                w.home = None;
+                w.target = None;
+            }
+        }
+        // The saved layout may name windows that closed, moved on, or were
+        // floated or tiled in the meantime: keep only what still fits.
+        let windows = &self.windows;
+        let m = &mut self.monitors[mi];
+        m.stash_shown = false;
+        for (li, l) in m.layers.iter_mut().enumerate() {
+            let fits = |win: &WinId, floating: bool| {
+                li != SCRATCH
+                    && members.contains(win)
+                    && windows.get(win).is_some_and(|w| w.layer == li && w.floating == floating && (floating || !w.minimized))
+            };
+            for win in l.tree.windows() {
+                if !fits(&win, false) {
+                    l.tree.remove(win);
+                }
+            }
+            l.floating.retain(|win| fits(win, true));
+            if l.last_focused.is_some_and(|f| !l.tree.contains(f)) {
+                l.last_focused = l.tree.windows().last().copied();
+            }
+        }
+        for win in &members {
+            let layer = self.windows[win].layer;
+            let l = &self.monitors[mi].layers[layer];
+            if !l.tree.contains(*win) && !l.floating.contains(win) {
+                self.attach(*win, None);
+            }
+        }
+    }
+
+    /// After a display change: full-screen windows fill their monitor as it
+    /// is now, and a floating window left outside every monitor comes back
+    /// onto its own.
+    fn refit_untiled(&mut self, sys: &mut dyn Sys) {
+        let list: Vec<(WinId, usize, bool)> = self
+            .windows
+            .values()
+            .filter(|w| !w.minimized && (w.fullscreen || w.floating))
+            .map(|w| (w.win, w.monitor, w.fullscreen))
+            .collect();
+        for (win, mon, fullscreen) in list {
+            if fullscreen {
+                sys.set_rect(win, self.monitors[mon].info.rect);
+                continue;
+            }
+            let Some(frame) = sys.frame_rect(win) else { continue };
+            let (cx, cy) = frame.center();
+            if self.monitors.iter().any(|m| m.info.rect.contains(cx, cy)) {
+                continue;
+            }
+            let work = self.monitors[mon].info.work;
+            let (w, h) = (frame.w.min(work.w), frame.h.min(work.h));
+            let x = frame.x.clamp(work.x, work.right() - w);
+            let y = frame.y.clamp(work.y, work.bottom() - h);
+            sys.set_rect(win, Rect::new(x, y, w, h));
+        }
     }
 
     // ---------------------------------------------------------------- commands
@@ -1207,6 +1403,7 @@ impl Wm {
             w.monitor = target;
             w.layer = layer;
             w.target = None;
+            w.home = None;
         }
         self.attach(win, None);
         self.monitors[target].layers[layer].last_focused = Some(win);
@@ -1411,7 +1608,10 @@ impl Wm {
                 }
             }
             Command::Retile => {
+                // Start from what is really there: the monitors as they are
+                // now, every layer laid out, hidden windows out of sight.
                 self.invalidate();
+                self.on_display_changed(sys);
                 self.adopt_all(sys);
                 self.sync_cloaks(sys);
             }

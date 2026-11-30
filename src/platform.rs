@@ -509,6 +509,29 @@ fn unpark(win: WinId) {
     }
 }
 
+/// The monitor layout changed (or Windows shuffled windows because of it):
+/// put every parked window where it is out of sight for the monitors as they
+/// are now. A spot chosen for the old layout can lie on a monitor of the new.
+pub fn repark_all() {
+    let all: Vec<(isize, Parked)> = with(&PARKED, |p| p.iter().map(|(w, p)| (*w, *p)).collect());
+    if all.is_empty() {
+        return;
+    }
+    let mons = monitors();
+    for (win, p) in all {
+        if !is_window(win) || is_minimized(win) {
+            continue;
+        }
+        let (x, y) = park_position(p.window, &mons);
+        if window_rect(win).is_some_and(|r| (r.x, r.y) == (x, y)) {
+            continue;
+        }
+        unsafe {
+            let _ = SetWindowPos(hwnd(win), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
 pub fn set_hidden(win: WinId, on: bool) {
     let h = hwnd(win);
     with(&HIDDEN, |s| {
@@ -739,6 +762,9 @@ impl Sys for WinSys {
     }
     fn cloak(&mut self, win: WinId, on: bool) {
         set_hidden(win, on)
+    }
+    fn reseat_hidden(&mut self) {
+        repark_all()
     }
     fn focus(&mut self, win: WinId) {
         focus(win)
