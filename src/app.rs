@@ -1,0 +1,719 @@
+//! The running application: message loop, system hooks and timers.
+//!
+//! Everything runs on one thread. Hook callbacks can fire re-entrantly (while
+//! winmgr is in the middle of moving a window), so they never touch the
+//! window-manager state. They only append to a queue and post a wake-up
+//! message; the queue is drained from the message loop.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use windows::core::{w, BOOL, PCWSTR};
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Console::SetConsoleCtrlHandler;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MB_ICONWARNING, MB_OK,
+    MB_SETFOREGROUND, MSG, WH_KEYBOARD_LL, FindWindowW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_ENDSESSION, WM_KEYDOWN, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
+    WS_EX_TOOLWINDOW,
+};
+
+use crate::bar::Bar;
+use crate::config::{self, Config};
+use crate::keys::{
+    digit_for_vk, layer_index_for_digit, parse_command, Command, Hotkey, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN,
+};
+use crate::log;
+use crate::pinned::Pin;
+use crate::platform::{self, HideMethod, WinSys};
+use crate::taskbar;
+use crate::tree::WinId;
+use crate::wm::{Event, Outcome, Wm};
+
+const WM_WAKE: u32 = WM_APP + 1;
+/// Marks a WM_COPYDATA payload as a winmgr command string.
+const COPYDATA_COMMAND: usize = 0x574D_4752;
+const TIMER_TICK: usize = 1;
+const TIMER_DISPLAY: usize = 2;
+const TIMER_PINS: usize = 3;
+const DISPLAY_DEBOUNCE_MS: u32 = 500;
+const PINS_REFRESH_MS: u32 = 30_000;
+
+// WinEvent constants.
+const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+const EVENT_SYSTEM_MOVESIZESTART: u32 = 0x000A;
+const EVENT_SYSTEM_MOVESIZEEND: u32 = 0x000B;
+const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
+const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+const EVENT_OBJECT_SHOW: u32 = 0x8002;
+const EVENT_OBJECT_HIDE: u32 = 0x8003;
+const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
+const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
+const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
+const WINEVENT_OUTOFCONTEXT: u32 = 0;
+const WINEVENT_SKIPOWNPROCESS: u32 = 2;
+const OBJID_WINDOW: i32 = 0;
+const LLKHF_INJECTED: u32 = 0x10;
+const WS_CHILD: u32 = 0x4000_0000;
+/// An unassigned virtual key, sent to stop a lone Alt or Win release from
+/// opening a menu after winmgr swallowed the other key of the chord.
+const VK_MASK: u16 = 0xE8;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Msg {
+    Event(Event),
+    Command(Command),
+}
+
+#[derive(Default)]
+struct KeyTable {
+    map: HashMap<Hotkey, Command>,
+    /// Keys whose key-down was swallowed; their key-up is swallowed too.
+    swallowed: HashSet<u32>,
+    pinned_enabled: bool,
+}
+
+struct App {
+    wm: Wm,
+    sys: WinSys,
+    bar: Option<Bar>,
+    config_path: PathBuf,
+    no_bar: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static QUEUE: RefCell<VecDeque<Msg>> = const { RefCell::new(VecDeque::new()) };
+    static KEYS: RefCell<KeyTable> = RefCell::new(KeyTable::default());
+}
+
+/// The hidden main window, readable from other threads (console handler).
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub struct Options {
+    pub config_path: PathBuf,
+    /// Debug aid: manage only windows of this exe name.
+    pub only_exe: Option<String>,
+    pub no_bar: bool,
+}
+
+fn main_hwnd() -> HWND {
+    platform::hwnd(MAIN_HWND.load(Ordering::Relaxed))
+}
+
+fn wake() {
+    unsafe {
+        let _ = PostMessageW(Some(main_hwnd()), WM_WAKE, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn push(msg: Msg) {
+    QUEUE.with(|q| {
+        let mut q = q.borrow_mut();
+        // Location changes arrive in floods; one pending per window is enough.
+        if matches!(msg, Msg::Event(Event::LocationChanged(_))) && q.back() == Some(&msg) {
+            return;
+        }
+        q.push_back(msg);
+    });
+    wake();
+}
+
+// --------------------------------------------------------------------- hooks
+
+unsafe extern "system" fn win_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != OBJID_WINDOW || id_child != 0 || hwnd.is_invalid() {
+        return;
+    }
+    let win: WinId = hwnd.0 as isize;
+    let ev = match event {
+        EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED => {
+            // Controls inside windows fire this too; only top-level windows matter.
+            if platform::styles(win).0 & WS_CHILD != 0 {
+                return;
+            }
+            Event::Shown(win)
+        }
+        EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => Event::Hidden(win),
+        EVENT_OBJECT_DESTROY => Event::Destroyed(win),
+        EVENT_SYSTEM_FOREGROUND => Event::Foreground(win),
+        EVENT_SYSTEM_MINIMIZESTART => Event::MinimizeStart(win),
+        EVENT_SYSTEM_MINIMIZEEND => Event::MinimizeEnd(win),
+        EVENT_SYSTEM_MOVESIZESTART => Event::MoveSizeStart(win),
+        EVENT_SYSTEM_MOVESIZEEND => Event::MoveSizeEnd(win),
+        EVENT_OBJECT_LOCATIONCHANGE => Event::LocationChanged(win),
+        _ => return,
+    };
+    push(Msg::Event(ev));
+}
+
+fn key_down(vk: u16) -> bool {
+    unsafe { GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0 }
+}
+
+fn current_mods() -> u8 {
+    let mut m = 0;
+    if key_down(0x12) {
+        m |= MOD_ALT;
+    }
+    if key_down(0x10) {
+        m |= MOD_SHIFT;
+    }
+    if key_down(0x11) {
+        m |= MOD_CTRL;
+    }
+    if key_down(0x5B) || key_down(0x5C) {
+        m |= MOD_WIN;
+    }
+    m
+}
+
+fn is_modifier(vk: u32) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+}
+
+fn send_mask_key() {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(VK_MASK), dwFlags: flags, ..Default::default() },
+        },
+    };
+    unsafe {
+        SendInput(&[key(Default::default()), key(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Low-level keyboard hook. It must return quickly: it only looks the chord
+/// up and queues the command.
+unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code < 0 {
+        return CallNextHookEx(None, code, wp, lp);
+    }
+    let kb = &*(lp.0 as *const KBDLLHOOKSTRUCT);
+    if kb.flags.0 & LLKHF_INJECTED != 0 || is_modifier(kb.vkCode) {
+        return CallNextHookEx(None, code, wp, lp);
+    }
+    let vk = kb.vkCode;
+    let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
+    let swallow = KEYS.with(|k| {
+        let Ok(mut k) = k.try_borrow_mut() else { return false };
+        if !down {
+            return k.swallowed.remove(&vk);
+        }
+        let mods = current_mods();
+        if mods == 0 {
+            return false;
+        }
+        // Win+digit starts a pinned app. Let Windows handle it, just take note.
+        if mods == MOD_WIN && k.pinned_enabled {
+            if let Some(layer) = digit_for_vk(vk).and_then(layer_index_for_digit) {
+                push(Msg::Event(Event::WinDigit(layer)));
+            }
+            return false;
+        }
+        match k.map.get(&Hotkey { mods, vk }).copied() {
+            Some(cmd) => {
+                k.swallowed.insert(vk);
+                push(Msg::Command(cmd));
+                if mods & (MOD_ALT | MOD_WIN) != 0 {
+                    send_mask_key();
+                }
+                true
+            }
+            None => false,
+        }
+    });
+    if swallow {
+        LRESULT(1)
+    } else {
+        CallNextHookEx(None, code, wp, lp)
+    }
+}
+
+unsafe extern "system" fn console_ctrl(_kind: u32) -> BOOL {
+    // Runs on another thread: ask the main thread to shut down cleanly.
+    let _ = PostMessageW(Some(main_hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
+    BOOL(1)
+}
+
+// ------------------------------------------------------------- main window
+
+thread_local! {
+    static TASKBAR_CREATED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static QUITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_WAKE => {
+            drain();
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            match wp.0 {
+                TIMER_TICK => {
+                    let _ = KillTimer(Some(hwnd), TIMER_TICK);
+                    push(Msg::Event(Event::Tick));
+                }
+                TIMER_DISPLAY => {
+                    let _ = KillTimer(Some(hwnd), TIMER_DISPLAY);
+                    push(Msg::Event(Event::DisplayChanged));
+                }
+                TIMER_PINS => refresh_pins(),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        // These are sent, so they can arrive while winmgr is busy. Only arm a
+        // timer here; the real work happens from the message loop.
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            SetTimer(Some(hwnd), TIMER_DISPLAY, DISPLAY_DEBOUNCE_MS, None);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_COPYDATA => {
+            // `winmgr send <command>` from another process. This is a sent
+            // message, so only queue the command here.
+            let cds = &*(lp.0 as *const COPYDATASTRUCT);
+            if cds.dwData == COPYDATA_COMMAND && !cds.lpData.is_null() && cds.cbData < 1024 {
+                let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+                if let Ok(text) = std::str::from_utf8(bytes) {
+                    if let Ok(cmd) = parse_command(text) {
+                        push(Msg::Command(cmd));
+                        return LRESULT(1);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_QUERYENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wp.0 != 0 {
+                shutdown();
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            shutdown();
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => {
+            if msg != 0 && msg == TASKBAR_CREATED.with(|t| t.get()) {
+                // Explorer restarted: the taskbar was rebuilt.
+                SetTimer(Some(hwnd), TIMER_PINS, 3000, None);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+    }
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| {
+        let mut a = a.try_borrow_mut().ok()?;
+        a.as_mut().map(f)
+    })
+}
+
+/// Process everything the hooks queued.
+fn drain() {
+    loop {
+        let Some(msg) = QUEUE.with(|q| q.borrow_mut().pop_front()) else { break };
+        let outcome = with_app(|app| match msg {
+            Msg::Event(ev) => {
+                app.wm.handle_event(&mut app.sys, ev);
+                if let Event::Destroyed(win) = ev {
+                    platform::forget(win);
+                }
+                Outcome::Continue
+            }
+            Msg::Command(cmd) => app.wm.handle_command(&mut app.sys, cmd),
+        });
+        match outcome {
+            Some(Outcome::Exit) => {
+                shutdown();
+                return;
+            }
+            Some(Outcome::Reload) => reload(),
+            _ => {}
+        }
+    }
+    after_dispatch();
+}
+
+/// Arm the timer for whatever the window manager is waiting on and keep the
+/// bar current.
+fn after_dispatch() {
+    with_app(|app| {
+        if let Some(due) = app.wm.next_deadline() {
+            let wait = due.saturating_sub(platform::now_ms()).clamp(1, 60_000) as u32;
+            unsafe {
+                SetTimer(Some(main_hwnd()), TIMER_TICK, wait, None);
+            }
+        }
+        app.refresh_bar();
+    });
+}
+
+impl App {
+    fn refresh_bar(&mut self) {
+        let Some(bar) = self.bar.as_mut() else { return };
+        let primary = self.wm.primary();
+        let prect = self.wm.monitors[primary].info.rect;
+        bar.set_monitor(&self.wm.monitors[primary].info);
+        // Step aside for a fullscreen window on the bar's monitor.
+        let fg = platform::foreground();
+        let fullscreen = fg != 0
+            && !matches!(platform::class_name(fg).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
+            && platform::frame_rect(fg).is_some_and(|f| {
+                f.x <= prect.x && f.y <= prect.y && f.right() >= prect.right() && f.bottom() >= prect.bottom()
+            });
+        if fullscreen {
+            bar.hide();
+        } else {
+            // Show the layers of the monitor the user is working on.
+            let mon = self.wm.focused_monitor.min(self.wm.monitors.len() - 1);
+            bar.update(self.wm.layer_states(mon));
+            if self.wm.changed {
+                bar.raise();
+            }
+        }
+        self.wm.changed = false;
+    }
+
+    fn make_bar(&mut self) {
+        self.bar = None;
+        if self.no_bar || !self.wm.cfg.bar.enabled {
+            return;
+        }
+        let primary = self.wm.primary();
+        self.bar = Bar::create(&self.wm.cfg.bar, &self.wm.monitors[primary].info, bar_clicked, bar_tick);
+        if self.bar.is_none() {
+            log!("could not create the bar window");
+        }
+    }
+}
+
+fn bar_clicked(layer: usize) {
+    push(Msg::Command(Command::FocusWorkspace(layer)));
+}
+
+fn bar_tick() {
+    // Only the clock needs refreshing; do it from the message loop.
+    wake();
+}
+
+fn apply_config_side_effects(cfg: &Config) {
+    platform::set_hide_method(if cfg.general.hide_method == "hide" { HideMethod::Hide } else { HideMethod::Offscreen });
+    let map = cfg.keymap().unwrap_or_default();
+    KEYS.with(|k| {
+        let mut k = k.borrow_mut();
+        k.map = map;
+        k.pinned_enabled = cfg.pinned.enabled;
+    });
+}
+
+/// Read which app sits at which taskbar position.
+fn refresh_pins() {
+    let enabled = with_app(|app| app.wm.cfg.pinned.enabled).unwrap_or(false);
+    if !enabled {
+        return;
+    }
+    // Reading the taskbar talks to Explorer; do it without holding the state.
+    match taskbar::pins() {
+        Ok(list) => {
+            let pins: Vec<Pin> = list.into_iter().map(|(_, p)| p).collect();
+            with_app(|app| {
+                let before = app.wm.router.pin_count();
+                app.wm.router.set_pins(&pins);
+                if app.wm.router.pin_count() != before {
+                    log!("taskbar: {} pinned apps mapped to layers", app.wm.router.pin_count());
+                }
+            });
+        }
+        Err(e) => log!("taskbar could not be read ({e}); Win+number routing still works"),
+    }
+}
+
+fn message_box(text: &str) {
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("winmgr"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+}
+
+fn reload() {
+    let Some(path) = with_app(|app| app.config_path.clone()) else { return };
+    match Config::load(&path) {
+        Ok(cfg) => {
+            apply_config_side_effects(&cfg);
+            with_app(|app| {
+                app.wm.set_config(&mut app.sys, cfg);
+                app.make_bar();
+            });
+            refresh_pins();
+            log!("configuration reloaded from {}", path.display());
+        }
+        Err(e) => {
+            log!("configuration error, keeping the previous settings: {e}");
+            message_box(&format!("The configuration has an error and was not applied:\n\n{e}"));
+        }
+    }
+}
+
+/// Put every window back and stop.
+fn shutdown() {
+    if QUITTING.with(|q| q.replace(true)) {
+        return;
+    }
+    let restored = with_app(|app| {
+        app.bar = None;
+        app.wm.restore_all(&mut app.sys);
+    });
+    if restored.is_none() {
+        // State is busy (re-entrant call): fall back to the global records.
+        platform::emergency_restore();
+    }
+    log!("exiting, windows restored");
+    unsafe {
+        let _ = DestroyWindow(main_hwnd());
+    }
+}
+
+/// Run the window manager until exit. Returns an error if it cannot start.
+pub fn run(opts: Options) -> Result<(), String> {
+    unsafe {
+        // One instance only: two would fight over every window.
+        let _mutex = CreateMutexW(None, false, w!("Local\\winmgr-instance")).map_err(|e| e.to_string())?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Err("winmgr is already running".into());
+        }
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+
+        // Configuration.
+        match config::ensure_exists(&opts.config_path) {
+            Ok(true) => log!("wrote default configuration to {}", opts.config_path.display()),
+            Ok(false) => {}
+            Err(e) => log!("could not write the default configuration: {e}"),
+        }
+        let cfg = match Config::load(&opts.config_path) {
+            Ok(c) => c,
+            Err(e) => {
+                log!("configuration error, using defaults: {e}");
+                message_box(&format!("The configuration has an error; winmgr is using defaults:\n\n{e}"));
+                Config::default()
+            }
+        };
+        apply_config_side_effects(&cfg);
+
+        // Hidden main window: receives wake-ups, timers and display changes.
+        let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
+        let class = w!("winmgr_msg");
+        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class,
+            w!("winmgr"),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .map_err(|e| format!("could not create the main window: {e}"))?;
+        MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+        TASKBAR_CREATED.with(|t| t.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
+
+        // Whatever happens, never leave windows hidden or moved.
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            platform::emergency_restore();
+            log!("panic: {info}");
+            default_hook(info);
+        }));
+        let _ = SetConsoleCtrlHandler(Some(console_ctrl), true);
+
+        // Take over the existing windows.
+        let mut sys = WinSys;
+        let mut wm = Wm::new(cfg, &mut sys);
+        wm.only_exe = opts.only_exe.as_ref().map(|s| s.to_ascii_lowercase());
+        wm.adopt_all(&mut sys);
+        log!(
+            "started: {} monitors, {} windows managed ({} tiled)",
+            wm.monitors.len(),
+            wm.windows.len(),
+            wm.windows.values().filter(|w| !w.floating).count()
+        );
+        let mut app = App { wm, sys, bar: None, config_path: opts.config_path, no_bar: opts.no_bar };
+        app.make_bar();
+        APP.with(|a| *a.borrow_mut() = Some(app));
+        refresh_pins();
+        SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
+
+        // Hooks. Each range is separate so unrelated events never wake us.
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        let ranges = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ];
+        let event_hooks: Vec<HWINEVENTHOOK> =
+            ranges.iter().map(|(lo, hi)| SetWinEventHook(*lo, *hi, None, Some(win_event), 0, 0, flags)).collect();
+        let kb_hook: Option<HHOOK> = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), Some(hinst.into()), 0).ok();
+        if kb_hook.is_none() {
+            log!("could not install the keyboard hook; hotkeys are disabled");
+        }
+        after_dispatch();
+
+        // Message loop.
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        for h in event_hooks {
+            let _ = UnhookWinEvent(h);
+        }
+        if let Some(h) = kb_hook {
+            let _ = UnhookWindowsHookEx(h);
+        }
+        // In case the loop ended without a clean shutdown.
+        platform::emergency_restore();
+        APP.with(|a| *a.borrow_mut() = None);
+    }
+    Ok(())
+}
+
+/// Send a command (same syntax as the key bindings) to the running winmgr.
+pub fn send_command(text: &str) -> Result<(), String> {
+    parse_command(text)?;
+    unsafe {
+        let hwnd = FindWindowW(w!("winmgr_msg"), PCWSTR::null()).map_err(|_| "winmgr is not running".to_string())?;
+        let cds = COPYDATASTRUCT {
+            dwData: COPYDATA_COMMAND,
+            cbData: text.len() as u32,
+            lpData: text.as_ptr() as *mut std::ffi::c_void,
+        };
+        let mut result = 0usize;
+        let sent = SendMessageTimeoutW(
+            hwnd,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&cds as *const COPYDATASTRUCT as isize),
+            SMTO_ABORTIFHUNG,
+            2000,
+            Some(&mut result),
+        );
+        if sent.0 == 0 {
+            return Err("winmgr did not respond".into());
+        }
+        if result == 0 {
+            return Err("winmgr rejected the command".into());
+        }
+    }
+    Ok(())
+}
+
+/// Open a plain test window (used to try winmgr out without touching real
+/// apps). `dialog` adds an owned, fixed-size prompt on top of it.
+pub fn test_window(title: &str, x: i32, y: i32, dialog: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ShowWindow, CW_USEDEFAULT, SW_SHOWNOACTIVATE, WS_CAPTION, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
+        WS_VISIBLE,
+    };
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if msg == WM_DESTROY {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+    unsafe {
+        let Ok(hinst) = GetModuleHandleW(None) else { return };
+        let class = w!("winmgr_test");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc),
+            hInstance: hinst.into(),
+            lpszClassName: class,
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(6isize as *mut _), // COLOR_WINDOW + 1
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let _ = CW_USEDEFAULT;
+        let Ok(main) = CreateWindowExW(
+            Default::default(),
+            class,
+            PCWSTR(wide.as_ptr()),
+            WS_OVERLAPPEDWINDOW,
+            x,
+            y,
+            900,
+            600,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        ) else {
+            return;
+        };
+        let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
+        if dialog {
+            let dtitle: Vec<u16> = format!("{title} prompt").encode_utf16().chain(std::iter::once(0)).collect();
+            let _ = CreateWindowExW(
+                Default::default(),
+                class,
+                PCWSTR(dtitle.as_ptr()),
+                WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                x + 200,
+                y + 150,
+                420,
+                180,
+                Some(main),
+                None,
+                Some(hinst.into()),
+                None,
+            );
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}

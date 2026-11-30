@@ -48,8 +48,10 @@ pub trait Sys {
     fn top_level_windows(&self) -> Vec<WinId>;
     /// Record the window's current placement so `restore` can put it back.
     fn remember(&mut self, win: WinId);
-    /// Move the window so its visible frame is exactly `rect`.
-    fn set_rect(&mut self, win: WinId, rect: Rect);
+    /// Move the window so its visible frame is exactly `rect`. Returns false
+    /// if the system refuses to let winmgr move this window at all (for
+    /// example a window of an elevated process).
+    fn set_rect(&mut self, win: WinId, rect: Rect) -> bool;
     /// Hide (`true`) or show a window without the app noticing.
     fn cloak(&mut self, win: WinId, on: bool);
     fn focus(&mut self, win: WinId);
@@ -120,6 +122,7 @@ pub struct Managed {
     pub win: WinId,
     pub class: String,
     pub exe: String,
+    pub app_id: String,
     pub owner: WinId,
     pub monitor: usize,
     pub layer: usize,
@@ -229,7 +232,9 @@ impl Wm {
         let m = &self.monitors[mon];
         let mut area = m.info.work.shrink(self.cfg.general.outer_gap.max(0));
         if self.cfg.bar.enabled && m.info.primary {
-            area = area.shrink_ltrb(0, self.cfg.general.top_gap.max(0), 0, 0);
+            // The bar scales with the monitor, so the room left for it must too.
+            let top = self.cfg.general.top_gap.max(0) * m.info.dpi.max(96) as i32 / 96;
+            area = area.shrink_ltrb(0, top, 0, 0);
         }
         area
     }
@@ -266,6 +271,7 @@ impl Wm {
     /// windows whose tile changed.
     pub fn apply(&mut self, sys: &mut dyn Sys) {
         let gap = self.cfg.general.inner_gap.max(0);
+        let mut immovable: Vec<WinId> = Vec::new();
         for mi in 0..self.monitors.len() {
             let area = self.tiling_area(mi);
             let active = self.monitors[mi].active;
@@ -275,11 +281,22 @@ impl Wm {
                 if w.target == Some(rect) {
                     continue;
                 }
-                sys.set_rect(win, rect);
+                if !sys.set_rect(win, rect) {
+                    immovable.push(win);
+                    continue;
+                }
                 w.target = Some(rect);
                 w.accepted = sys.frame_rect(win).or(Some(rect));
                 w.zoomed = false;
             }
+        }
+        if !immovable.is_empty() {
+            // Windows the system will not let us move cannot hold a tile:
+            // float them and lay out the rest again.
+            for win in immovable {
+                self.float_window(win);
+            }
+            self.apply(sys);
         }
     }
 
@@ -442,14 +459,19 @@ impl Wm {
         } else if !adopting {
             mon = self.focused_monitor;
             layer = self.monitors[mon].active;
+            // "Same app" means same taskbar app id when the window has one
+            // (two browser profiles are different apps), else same exe.
             let name = exe_name(&info.exe);
-            let has_other = !name.is_empty()
-                && self.windows.values().any(|w| !w.floating && exe_name(&w.exe) == name);
+            let has_other = if !info.app_id.is_empty() {
+                self.windows.values().any(|w| !w.floating && w.app_id.eq_ignore_ascii_case(&info.app_id))
+            } else {
+                !name.is_empty() && self.windows.values().any(|w| !w.floating && exe_name(&w.exe) == name)
+            };
             if let Some(l) = rule.layer {
                 mon = primary;
                 layer = l;
                 follow = true;
-            } else if let Some((l, _)) = self.router.route(&info.exe, has_other, now) {
+            } else if let Some((l, _)) = self.router.route_app(&info.app_id, &info.exe, has_other, now) {
                 mon = primary;
                 layer = l;
                 follow = self.cfg.pinned.follow;
@@ -463,6 +485,7 @@ impl Wm {
                 win,
                 class: info.class.clone(),
                 exe: info.exe.clone(),
+                app_id: info.app_id.clone(),
                 owner: info.owner,
                 monitor: mon,
                 layer,

@@ -33,13 +33,13 @@ pub struct General {
     pub outer_gap: i32,
     /// Extra space left free at the top of the bar's monitor.
     pub top_gap: i32,
-    /// "cloak" (default) or "hide".
+    /// "offscreen" (default) or "hide".
     pub hide_method: String,
 }
 
 impl Default for General {
     fn default() -> Self {
-        Self { inner_gap: 8, outer_gap: 8, top_gap: 30, hide_method: "cloak".into() }
+        Self { inner_gap: 8, outer_gap: 8, top_gap: 30, hide_method: "offscreen".into() }
     }
 }
 
@@ -281,8 +281,8 @@ impl Config {
         for c in [&self.bar.background, &self.bar.foreground, &self.bar.active, &self.bar.occupied, &self.bar.empty] {
             parse_color(c)?;
         }
-        if !matches!(self.general.hide_method.as_str(), "cloak" | "hide") {
-            return Err(format!("general.hide_method must be 'cloak' or 'hide', got '{}'", self.general.hide_method));
+        if !matches!(self.general.hide_method.as_str(), "offscreen" | "hide") {
+            return Err(format!("general.hide_method must be 'offscreen' or 'hide', got '{}'", self.general.hide_method));
         }
         if !matches!(self.floating.on_self_move.as_str(), "float" | "retile") {
             return Err(format!("floating.on_self_move must be 'float' or 'retile', got '{}'", self.floating.on_self_move));

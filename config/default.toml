@@ -6,7 +6,7 @@
 inner_gap = 8          # pixels between tiled windows
 outer_gap = 8          # pixels between tiled windows and the screen edge
 top_gap = 30           # extra space kept free under the bar (bar's monitor only)
-hide_method = "cloak"  # "cloak" keeps hidden-layer windows in the taskbar; "hide" removes them
+hide_method = "offscreen"  # "offscreen" keeps hidden-layer windows in the taskbar; "hide" removes them
 
 [floating]
 # Only real, resizable main windows are tiled. Dialogs, popups, installers and

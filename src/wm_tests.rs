@@ -23,6 +23,8 @@ struct FakeWin {
     restored: bool,
     min_w: i32,
     set_rect_calls: u32,
+    /// The system refuses to move this window (elevated process).
+    immovable: bool,
 }
 
 #[derive(Default)]
@@ -75,6 +77,7 @@ impl Fake {
                 restored: false,
                 min_w: 0,
                 set_rect_calls: 0,
+                immovable: false,
             },
         );
         self.order.insert(0, id);
@@ -123,12 +126,16 @@ impl Sys for Fake {
             w.remembered = Some(w.frame);
         }
     }
-    fn set_rect(&mut self, win: WinId, rect: Rect) {
+    fn set_rect(&mut self, win: WinId, rect: Rect) -> bool {
         if let Some(w) = self.wins.get_mut(&win) {
+            if w.immovable {
+                return false;
+            }
             w.frame = Rect { w: rect.w.max(w.min_w), ..rect };
             w.maximized = false;
             w.set_rect_calls += 1;
         }
+        true
     }
     fn cloak(&mut self, win: WinId, on: bool) {
         if let Some(w) = self.wins.get_mut(&win) {
@@ -159,6 +166,7 @@ fn main_window(exe: &str, at: Rect) -> WindowInfo {
     WindowInfo {
         class: "MainClass".into(),
         exe: exe.into(),
+        app_id: String::new(),
         title: "A window".into(),
         style: WS_OVERLAPPEDWINDOW,
         ex_style: 0,
@@ -174,6 +182,7 @@ fn dialog(owner: WinId, at: Rect) -> WindowInfo {
     WindowInfo {
         class: "#32770".into(),
         exe: r"C:\Windows\notepad.exe".into(),
+        app_id: String::new(),
         title: "Notepad".into(),
         style: WS_POPUP_CAPTION,
         ex_style: 0,
@@ -822,4 +831,44 @@ fn only_exe_filter_limits_what_is_managed() {
     assert!(!wm.windows.contains_key(&1));
     assert_eq!(sys.frame(1), ON_PRIMARY);
     assert_eq!(sys.frame(2), AREA);
+}
+
+#[test]
+fn window_the_system_will_not_move_floats_instead_of_holding_a_tile() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    // An elevated app such as Task Manager: winmgr is not allowed to move it.
+    let at = Rect::new(300, 0, 1150, 860);
+    sys.add(2, main_window(r"C:\Windows\System32\Taskmgr.exe", at));
+    sys.wins.get_mut(&2).unwrap().immovable = true;
+    sys.fg = 2;
+    wm.handle_event(&mut sys, Event::Shown(2));
+    sys.now += 400;
+    wm.handle_event(&mut sys, Event::Tick);
+    assert!(wm.windows[&2].floating);
+    assert_eq!(sys.frame(2), at);
+    assert_eq!(sys.frame(1), AREA, "the movable window keeps the whole area");
+}
+
+#[test]
+fn two_profiles_of_one_browser_route_to_their_own_layers() {
+    use crate::pinned::Pin;
+    let (mut wm, mut sys) = setup();
+    let mut pins = vec![Pin::default(); 7];
+    pins[1] = Pin { app_id: "MSEdge.UserData.Profile1".into(), exe: None, pinned: true };
+    pins[6] = Pin { app_id: "MSEdge".into(), exe: Some(EDGE.into()), pinned: true };
+    wm.router.set_pins(&pins);
+
+    let mut work = main_window(EDGE, ON_PRIMARY);
+    work.app_id = "MSEdge.UserData.Profile1".into();
+    open(&mut wm, &mut sys, 1, work);
+    assert_eq!(wm.windows[&1].layer, 1);
+
+    // The default profile counts as a different app, so its first window is
+    // routed too, to its own position.
+    let mut personal = main_window(EDGE, ON_PRIMARY);
+    personal.app_id = "MSEdge".into();
+    open(&mut wm, &mut sys, 2, personal);
+    assert_eq!(wm.windows[&2].layer, 6);
+    assert_eq!(wm.monitors[0].active, 6);
 }

@@ -27,6 +27,8 @@ pub struct WindowInfo {
     /// Full path of the owning process image, empty if it could not be read
     /// (for example an elevated process).
     pub exe: String,
+    /// Taskbar app id (AppUserModelID) of the window, empty if it has none.
+    pub app_id: String,
     pub title: String,
     pub style: u32,
     pub ex_style: u32,
@@ -225,6 +227,7 @@ mod tests {
         WindowInfo {
             class: "Notepad".into(),
             exe: r"C:\Windows\System32\notepad.exe".into(),
+            app_id: String::new(),
             title: "Untitled - Notepad".into(),
             style: WS_OVERLAPPEDWINDOW,
             ex_style: 0,

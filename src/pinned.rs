@@ -4,8 +4,11 @@
 //! Two sources feed the decision:
 //!  1. A launch hint recorded when the user presses Win+N. The next new main
 //!     window that appears before the hint expires is sent to layer N.
-//!  2. An `exe -> layer` map built from the taskbar pin order (best effort),
-//!     plus user overrides from the config and exes learned from hints.
+//!  2. A map from app to layer built from the taskbar pin order (best
+//!     effort), plus user overrides from the config and apps learned from
+//!     hints. Apps are identified by their taskbar app id when the window has
+//!     one (so two Edge profiles pinned separately stay separate), otherwise
+//!     by exe name.
 //!
 //! This module is pure logic; the taskbar enumeration lives in
 //! `platform::taskbar`.
@@ -29,6 +32,17 @@ pub enum RouteSource {
     PinOrder,
 }
 
+/// One app button on the taskbar, in position order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pin {
+    /// Taskbar app id (AppUserModelID), may be empty.
+    pub app_id: String,
+    /// Exe the button launches, when it could be worked out.
+    pub exe: Option<String>,
+    /// Pinned by the user (as opposed to merely running right now).
+    pub pinned: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct PinnedRouter {
     pub enabled: bool,
@@ -39,7 +53,9 @@ pub struct PinnedRouter {
     overrides: HashMap<String, usize>,
     /// exe name -> layer index, from the taskbar pin order.
     pin_order: HashMap<String, usize>,
-    /// exe name -> layer index, learned when a hint was consumed this session.
+    /// app id (lower-case) -> layer index, from the taskbar pin order.
+    pin_ids: HashMap<String, usize>,
+    /// app id or exe name -> layer index, learned when a hint was consumed.
     learned: HashMap<String, usize>,
 }
 
@@ -52,6 +68,7 @@ impl PinnedRouter {
             hint: None,
             overrides: HashMap::new(),
             pin_order: HashMap::new(),
+            pin_ids: HashMap::new(),
             learned: HashMap::new(),
         }
     }
@@ -60,13 +77,28 @@ impl PinnedRouter {
         self.overrides = overrides.into_iter().map(|(k, v)| (exe_name(&k), v)).collect();
     }
 
-    /// Replace the pin-order map. `exes` is the resolved exe path of each
-    /// taskbar position, in order; unresolved positions are `None` and still
-    /// occupy their slot. Positions beyond the tenth are ignored.
+    /// Replace the pin map from exe paths only: `exes[i]` is what position
+    /// `i` launches, `None` where unknown (the position still counts).
     pub fn set_pin_order(&mut self, exes: &[Option<String>]) {
+        let pins: Vec<Pin> =
+            exes.iter().map(|e| Pin { app_id: String::new(), exe: e.clone(), pinned: true }).collect();
+        self.set_pins(&pins);
+    }
+
+    /// Replace the pin map. `pins` is every taskbar button in position order;
+    /// only pinned ones are routed, but all of them count for numbering.
+    /// Positions beyond the tenth are ignored.
+    pub fn set_pins(&mut self, pins: &[Pin]) {
         self.pin_order.clear();
-        for (pos, exe) in exes.iter().enumerate().take(10) {
-            if let Some(exe) = exe {
+        self.pin_ids.clear();
+        for (pos, pin) in pins.iter().enumerate().take(10) {
+            if !pin.pinned {
+                continue;
+            }
+            if !pin.app_id.is_empty() {
+                self.pin_ids.entry(pin.app_id.to_lowercase()).or_insert(pos);
+            }
+            if let Some(exe) = &pin.exe {
                 let name = exe_name(exe);
                 if !name.is_empty() {
                     // First occurrence wins if an exe is pinned twice.
@@ -76,8 +108,9 @@ impl PinnedRouter {
         }
     }
 
-    pub fn pin_order(&self) -> &HashMap<String, usize> {
-        &self.pin_order
+    /// Number of apps the pin map can route.
+    pub fn pin_count(&self) -> usize {
+        self.pin_ids.len().max(self.pin_order.len())
     }
 
     /// The user pressed Win+digit. `layer` is the layer index (0..9).
@@ -100,22 +133,35 @@ impl PinnedRouter {
     }
 
     /// Decide the layer for a new main window, or `None` to use the focused
-    /// layer. `has_other_window` says whether the same exe already has a
+    /// layer. `has_other_window` says whether the same app already has a
     /// managed window. Consumes the hint when it is used.
     pub fn route(&mut self, exe: &str, has_other_window: bool, now_ms: u64) -> Option<(usize, RouteSource)> {
+        self.route_app("", exe, has_other_window, now_ms)
+    }
+
+    /// Like `route`, with the window's taskbar app id when it has one.
+    pub fn route_app(
+        &mut self,
+        app_id: &str,
+        exe: &str,
+        has_other_window: bool,
+        now_ms: u64,
+    ) -> Option<(usize, RouteSource)> {
         if !self.enabled {
             return None;
         }
         let name = exe_name(exe);
+        let id = app_id.to_lowercase();
+        let key = if !id.is_empty() { id.clone() } else { name.clone() };
         if let Some(layer) = self.active_hint(now_ms) {
             self.hint = None;
-            if !name.is_empty() {
-                self.learned.insert(name, layer);
+            if !key.is_empty() {
+                self.learned.insert(key, layer);
             }
             return Some((layer, RouteSource::Hint));
         }
         self.hint = None; // expired
-        if name.is_empty() {
+        if key.is_empty() {
             return None;
         }
         if self.mode == RouteMode::FirstWindow && has_other_window {
@@ -124,14 +170,35 @@ impl PinnedRouter {
         if let Some(&layer) = self.overrides.get(&name) {
             return Some((layer, RouteSource::Override));
         }
+        if !id.is_empty() {
+            if let Some(&layer) = self.pin_ids.get(&id) {
+                return Some((layer, RouteSource::PinOrder));
+            }
+        }
         if let Some(&layer) = self.pin_order.get(&name) {
             return Some((layer, RouteSource::PinOrder));
         }
-        if let Some(&layer) = self.learned.get(&name) {
+        if let Some(&layer) = self.learned.get(&key) {
             return Some((layer, RouteSource::PinOrder));
         }
         None
     }
+}
+
+/// The exe a taskbar app id points at, when the id is a path (desktop apps
+/// without an explicit id are identified by their exe path).
+pub fn exe_from_app_id(app_id: &str) -> Option<String> {
+    let id = app_id.trim();
+    if id.to_ascii_lowercase().ends_with(".exe") {
+        Some(id.to_string())
+    } else {
+        None
+    }
+}
+
+/// Taskbar button names end in " pinned" for pinned apps (English Windows).
+pub fn button_is_pinned(name: &str) -> bool {
+    name.trim_end().to_lowercase().ends_with("pinned")
 }
 
 /// Match a taskbar button's accessible name to a pinned shortcut.
@@ -261,6 +328,55 @@ mod tests {
         assert_eq!(r.route("", false, 0), None);
         r.note_win_digit(5, 0);
         assert_eq!(r.route("", false, 1), Some((5, RouteSource::Hint)));
+    }
+
+    #[test]
+    fn app_ids_keep_two_pins_of_the_same_exe_apart() {
+        // Edge work profile pinned second, default Edge pinned seventh.
+        let mut r = router();
+        let mut pins = vec![Pin::default(); 7];
+        pins[0] = Pin { app_id: "F0DC299D809B9700".into(), exe: Some(r"C:\zen\zen.exe".into()), pinned: true };
+        pins[1] = Pin { app_id: "MSEdge.UserData.Profile1".into(), exe: None, pinned: true };
+        pins[6] = Pin { app_id: "MSEdge".into(), exe: Some(EDGE.into()), pinned: true };
+        r.set_pins(&pins);
+        assert_eq!(r.route_app("MSEdge.UserData.Profile1", EDGE, false, 0), Some((1, RouteSource::PinOrder)));
+        assert_eq!(r.route_app("msedge", EDGE, false, 0), Some((6, RouteSource::PinOrder)));
+        // A window without an app id falls back to the exe name.
+        assert_eq!(r.route_app("", r"C:\zen\zen.exe", false, 0), Some((0, RouteSource::PinOrder)));
+        assert_eq!(r.pin_count(), 3);
+    }
+
+    #[test]
+    fn running_but_unpinned_buttons_count_for_position_but_are_not_routed() {
+        let mut r = router();
+        r.set_pins(&[
+            Pin { app_id: "Valve.Steam.Client".into(), exe: None, pinned: false },
+            Pin { app_id: "Code".into(), exe: Some(CODE.into()), pinned: true },
+        ]);
+        assert_eq!(r.route_app("Valve.Steam.Client", r"C:\steam\steam.exe", false, 0), None);
+        assert_eq!(r.route_app("Code", CODE, false, 0), Some((1, RouteSource::PinOrder)));
+    }
+
+    #[test]
+    fn hint_learns_by_app_id_when_present() {
+        let mut r = router();
+        r.note_win_digit(4, 0);
+        r.route_app("MSEdge.UserData.Profile1", EDGE, false, 1);
+        assert_eq!(r.route_app("MSEdge.UserData.Profile1", EDGE, false, 99_000), Some((4, RouteSource::PinOrder)));
+        // The other Edge profile was not taught anything.
+        assert_eq!(r.route_app("MSEdge", EDGE, false, 99_000), None);
+    }
+
+    #[test]
+    fn app_id_helpers() {
+        assert_eq!(
+            exe_from_app_id(r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\TickTick\TickTick.exe").as_deref(),
+            Some(r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\TickTick\TickTick.exe")
+        );
+        assert_eq!(exe_from_app_id("Microsoft.VisualStudioCode"), None);
+        assert!(button_is_pinned("Zen - 1 running window pinned"));
+        assert!(button_is_pinned("Microsoft Edge pinned"));
+        assert!(!button_is_pinned("Steam - 2 running windows"));
     }
 
     #[test]
