@@ -117,6 +117,9 @@ pub struct Pinned {
     pub route: String,
     /// Switch the primary monitor to the layer the window was routed to.
     pub follow: bool,
+    /// When winmgr starts, also send already-open windows of pinned apps to
+    /// their layer.
+    pub route_existing: bool,
     /// exe file name -> layer digit (1..9, 0).
     pub overrides: BTreeMap<String, u8>,
 }
@@ -128,6 +131,7 @@ impl Default for Pinned {
             hint_timeout_ms: 5000,
             route: "first_window".into(),
             follow: true,
+            route_existing: true,
             overrides: BTreeMap::new(),
         }
     }

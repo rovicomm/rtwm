@@ -16,6 +16,7 @@ mod logging;
 mod pinned;
 mod platform;
 mod taskbar;
+mod tray;
 mod tree;
 mod wm;
 #[cfg(test)]

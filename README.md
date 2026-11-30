@@ -1,0 +1,134 @@
+# winmgr
+
+A small tiling window manager for Windows 11, in the spirit of GlazeWM + Zebar.
+
+- **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by winmgr.
+- **Tiling**: a new window takes half of the focused window's space.
+- **Top bar**: a small pill at the top centre showing the layers and the date and time.
+- **Pinned apps**: the app pinned at taskbar position N opens on layer N of the primary monitor.
+- **Hands off**: dialogs, popups, installers and save/close prompts are never tiled, moved or resized.
+
+## Running
+
+```
+winmgr                      start (also: winmgr run)
+winmgr install-autostart    start at sign-in
+winmgr help                 all commands
+```
+
+Exit with `alt+shift+e` or the tray icon. Exiting puts every window back where it was.
+
+If winmgr is ever killed while windows are hidden on other layers, run `winmgr rescue` to bring them back on screen.
+
+## Keys
+
+| Keys | Action |
+| --- | --- |
+| `alt+1` .. `alt+0` | Show layer 1..9, 0 on the focused monitor |
+| `alt+shift+1` .. `alt+shift+0` | Move the focused window to that layer and follow it |
+| `alt+v` | Toggle the split between side by side and stacked |
+| `alt+h/j/k/l` or arrows | Focus left / down / up / right (crosses to the next monitor at the edge) |
+| `alt+shift+h/j/k/l` or arrows | Move the window left / down / up / right |
+| `alt+shift+space` | Toggle floating |
+| `alt+shift+q` | Close the window |
+| `alt+comma` / `alt+period` | Focus previous / next monitor |
+| `alt+shift+comma` / `alt+shift+period` | Move the window to the previous / next monitor |
+| `alt+ctrl+h/l/j/k` | Resize narrower / wider / taller / shorter |
+| `alt+shift+b` | Balance all splits to 50/50 |
+| `alt+shift+t` | Retile (pick up any windows that were missed) |
+| `alt+shift+r` | Reload the configuration |
+| `alt+shift+e` | Exit and restore all windows |
+
+With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there, drag a window edge to resize the split. Click a layer number in the bar to switch to it.
+
+`Win+number` is never captured. Windows keeps handling it; winmgr only watches it to know which layer the app belongs on.
+
+## How windows are treated
+
+**Tiled**: ordinary main windows, meaning unowned, with a title bar, resizable and maximizable.
+
+**Floating** (never moved or resized, stay on top of tiles):
+- anything owned by another window: save/close prompts, file pickers, property sheets
+- dialog and installer windows, and installer processes (`msiexec`, `*setup*`, `*install*`)
+- windows that cannot be resized or maximized, always-on-top windows, captionless popups
+- windows that open smaller than 500 x 350
+- windows Windows will not let winmgr move (apps running as administrator)
+
+**New windows are left alone for a moment** (400 ms by default) so the app can place itself, then they are tiled. If an app moves itself after that, winmgr puts it back once. If it insists, it becomes floating.
+
+Maximized and fullscreen windows are left alone and return to their tile when restored.
+
+`alt+shift+space` overrides the decision either way, and rules in the config make it permanent.
+
+## Pinned apps
+
+The app at taskbar position N belongs on layer N of the primary monitor (position 10 is layer 0).
+
+- **Win+N** on an app that is not running: its new window goes to layer N and the primary monitor switches there.
+- **Win+N** on a running app: it is focused, and its layer is shown. The window is not moved.
+- **Clicking a pinned icon** works the same way, using the taskbar order read at startup and every 30 seconds.
+- Only an app's **first** window is routed, so a second browser window opens where you are. Set `route = "all_windows"` to route every window.
+- When winmgr **starts**, already-open windows of pinned apps are sent to their layers (`route_existing`).
+- Apps that are only running, not pinned, are not routed.
+
+`winmgr dump-taskbar` shows the mapping winmgr sees. Apps are matched by their taskbar app id, so two profiles of the same browser pinned separately go to separate layers.
+
+## Configuration
+
+`%APPDATA%\winmgr\config.toml` is created on first run, with every option commented. `winmgr config-path` prints the location, and the tray menu opens it.
+
+A file with an error is rejected with a message, and the previous settings stay in effect.
+
+```toml
+[general]
+inner_gap = 8
+outer_gap = 8
+
+[pinned.overrides]
+"msedge.exe" = 1          # always layer 1, whatever the taskbar order
+
+[[rules]]
+exe = "Taskmgr.exe"
+action = "float"          # "ignore" | "float" | "tile"
+
+[[rules]]
+exe = "Spotify.exe"
+layer = 9
+
+[keybindings]
+"alt+enter" = "toggle_floating"
+"alt+v" = "none"          # remove a default binding
+```
+
+## Diagnostics
+
+- `winmgr dump` lists every window with its verdict (tile / float / ignore) and the reason.
+- `winmgr dump-taskbar` lists taskbar positions and the layer each maps to.
+- `winmgr send <command>` runs a command in the running instance, for example `winmgr send focus_workspace 3`.
+- The log is at `%LOCALAPPDATA%\winmgr\winmgr.log`.
+
+## Known limits
+
+- Windows of apps running as administrator cannot be moved; they float.
+- Windows on hidden layers are parked just off-screen, so they stay in the taskbar and Alt-Tab. Activating one there shows its layer.
+- Windows' own Snap (Win+arrows, snap layouts) fights with tiling. Turning Snap off in Settings is recommended.
+- Pinned routing reads the taskbar through UI Automation. If a Windows update changes the taskbar's structure, clicking pins stops routing until winmgr is updated; Win+N keeps working because it does not depend on that.
+
+## Building
+
+Rust stable. With the usual MSVC toolchain:
+
+```
+cargo build --release
+cargo test
+```
+
+Without Visual Studio Build Tools, the self-contained LLVM toolchain also works:
+
+```
+rustup toolchain install stable-x86_64-pc-windows-gnullvm
+rustup override set stable-x86_64-pc-windows-gnullvm
+cargo build --release
+```
+
+The logic (tiling tree, layers, window classification, routing, config) is pure Rust behind a small `Sys` trait and is covered by unit tests against a fake desktop. Only `platform.rs`, `app.rs`, `bar.rs`, `taskbar.rs` and `tray.rs` touch Win32.

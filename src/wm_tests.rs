@@ -872,3 +872,77 @@ fn two_profiles_of_one_browser_route_to_their_own_layers() {
     assert_eq!(wm.windows[&2].layer, 6);
     assert_eq!(wm.monitors[0].active, 6);
 }
+
+#[test]
+fn startup_sends_open_pinned_apps_to_their_layers() {
+    use crate::pinned::Pin;
+    let mut sys = Fake::two_monitors();
+    sys.add(1, main_window(NOTEPAD, ON_PRIMARY)); // not pinned
+    sys.add(2, main_window(EDGE, ON_LEFT)); // pinned third, open on the other monitor
+    sys.add(3, main_window(EDGE, ON_PRIMARY)); // a second window of the same app
+    sys.fg = 1;
+    let mut wm = Wm::new(Config::default(), &mut sys);
+    wm.router.set_pins(&[
+        Pin::default(),
+        Pin::default(),
+        Pin { app_id: String::new(), exe: Some(EDGE.into()), pinned: true },
+    ]);
+    wm.adopt_all(&mut sys);
+    for id in [2, 3] {
+        assert_eq!((wm.windows[&id].monitor, wm.windows[&id].layer), (0, 2), "window {id}");
+        assert!(sys.cloaked(id), "layer 3 is not showing, so its windows are hidden");
+    }
+    assert_eq!(wm.windows[&1].layer, 0);
+    assert_eq!(wm.monitors[0].active, 0, "the view stays where the user is");
+    assert_eq!(sys.frame(1), AREA);
+    // Switching to layer 3 shows both Edge windows side by side.
+    wm.handle_command(&mut sys, Command::FocusWorkspace(2));
+    assert_eq!(sys.frame(2).w + 8 + sys.frame(3).w, AREA.w);
+}
+
+#[test]
+fn startup_follows_the_focused_window_to_its_layer() {
+    use crate::pinned::Pin;
+    let mut sys = Fake::two_monitors();
+    sys.add(1, main_window(NOTEPAD, ON_PRIMARY));
+    sys.add(2, main_window(EDGE, ON_PRIMARY));
+    sys.fg = 2; // the user is looking at Edge when winmgr starts
+    let mut wm = Wm::new(Config::default(), &mut sys);
+    wm.router.set_pins(&[Pin::default(), Pin { app_id: String::new(), exe: Some(EDGE.into()), pinned: true }]);
+    wm.adopt_all(&mut sys);
+    assert_eq!(wm.windows[&2].layer, 1);
+    assert_eq!(wm.monitors[0].active, 1, "the focused window is never hidden at startup");
+    assert!(!sys.cloaked(2));
+    assert!(sys.cloaked(1));
+}
+
+#[test]
+fn startup_routing_can_be_turned_off() {
+    let mut sys = Fake::two_monitors();
+    sys.add(1, main_window(EDGE, ON_PRIMARY));
+    let cfg = Config::parse("[pinned]\nroute_existing = false").unwrap();
+    let mut wm = Wm::new(cfg, &mut sys);
+    wm.router.set_pin_order(&[None, Some(EDGE.into())]);
+    wm.adopt_all(&mut sys);
+    assert_eq!(wm.windows[&1].layer, 0);
+}
+
+#[test]
+fn window_restored_from_minimized_on_a_hidden_layer_brings_that_layer_up() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    sys.wins.get_mut(&2).unwrap().minimized = true;
+    wm.handle_event(&mut sys, Event::MinimizeStart(2));
+    wm.handle_command(&mut sys, Command::FocusWorkspace(3));
+    sys.now += 5000;
+    // The user clicks its taskbar button: it un-minimizes and takes focus.
+    sys.wins.get_mut(&2).unwrap().minimized = false;
+    sys.fg = 2;
+    wm.handle_event(&mut sys, Event::MinimizeEnd(2));
+    assert!(sys.cloaked(2), "hidden for real until its layer is shown");
+    wm.handle_event(&mut sys, Event::Foreground(2));
+    assert_eq!(wm.monitors[0].active, 0);
+    assert!(!sys.cloaked(1) && !sys.cloaked(2));
+    assert_eq!(sys.frame(1).w + 8 + sys.frame(2).w, AREA.w);
+}

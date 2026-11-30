@@ -120,6 +120,7 @@ impl Monitor {
 #[derive(Debug, Clone)]
 pub struct Managed {
     pub win: WinId,
+    #[allow(dead_code)] // kept for diagnostics
     pub class: String,
     pub exe: String,
     pub app_id: String,
@@ -409,12 +410,14 @@ impl Wm {
             self.try_manage(sys, win, true);
         }
         if let Some(w) = self.windows.get(&fg) {
+            let (m, l, floating) = (w.monitor, w.layer, w.floating);
             self.focused = Some(fg);
-            self.focused_monitor = w.monitor;
-            if !w.floating {
-                let (m, l) = (w.monitor, w.layer);
+            self.focused_monitor = m;
+            if !floating {
                 self.monitors[m].layers[l].last_focused = Some(fg);
             }
+            // Never hide the window the user is looking at.
+            self.show_layer(sys, m, l);
         }
         self.apply(sys);
     }
@@ -442,7 +445,9 @@ impl Wm {
         };
         let now = sys.now_ms();
         let minimized = sys.is_minimized(win);
-        let frame = sys.frame_rect(win).unwrap_or(info.rect);
+        // A minimized window has no meaningful on-screen frame; use the
+        // rectangle it will restore to.
+        let frame = if minimized { info.rect } else { sys.frame_rect(win).unwrap_or(info.rect) };
         let here = self.monitor_at(frame.center());
         let primary = self.primary();
 
@@ -476,6 +481,17 @@ impl Wm {
                 layer = l;
                 follow = self.cfg.pinned.follow;
             }
+        } else if self.cfg.pinned.route_existing {
+            // Startup: put windows of pinned apps on their layers so the
+            // desktop starts out the way it would have been built up. Every
+            // window of the app goes, and the view does not jump around.
+            if let Some(l) = rule.layer {
+                mon = primary;
+                layer = l;
+            } else if let Some((l, _)) = self.router.route_app(&info.app_id, &info.exe, false, now) {
+                mon = primary;
+                layer = l;
+            }
         }
 
         sys.remember(win);
@@ -507,7 +523,9 @@ impl Wm {
         if self.monitors[mon].active != layer {
             // The window belongs to a layer that is not showing. Follow it when
             // asked to, or when it already has the user's focus; otherwise hide it.
-            if follow || sys.foreground() == win {
+            // While adopting at startup the view must not change under the
+            // windows still to come; `adopt_all` follows the focused one after.
+            if !adopting && (follow || sys.foreground() == win) {
                 self.show_layer(sys, mon, layer);
                 self.focused_monitor = mon;
             } else {
@@ -593,8 +611,15 @@ impl Wm {
             }
             Event::MinimizeEnd(win) => {
                 if self.windows.get(&win).is_some_and(|w| w.minimized) {
-                    if let Some(w) = self.windows.get_mut(&win) {
+                    let hidden = self.windows.get_mut(&win).is_some_and(|w| {
                         w.minimized = false;
+                        w.cloaked
+                    });
+                    if hidden {
+                        // A minimized window cannot be hidden, so it was only
+                        // marked. Now that it is back, hide it for real; if the
+                        // user restored it, the activation shows its layer.
+                        sys.cloak(win, true);
                     }
                     self.attach(win, None);
                     self.apply(sys);

@@ -36,14 +36,17 @@ pub const MIN_RATIO: f32 = 0.1;
 pub const MAX_RATIO: f32 = 0.9;
 
 impl Tree {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.root.is_none()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.windows().len()
     }

@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MB_ICONWARNING, MB_OK,
     MB_SETFOREGROUND, MSG, WH_KEYBOARD_LL, FindWindowW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_ENDSESSION, WM_KEYDOWN, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
+    WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
     WS_EX_TOOLWINDOW,
 };
 
@@ -41,6 +41,7 @@ use crate::log;
 use crate::pinned::Pin;
 use crate::platform::{self, HideMethod, WinSys};
 use crate::taskbar;
+use crate::tray;
 use crate::tree::WinId;
 use crate::wm::{Event, Outcome, Wm};
 
@@ -101,6 +102,9 @@ thread_local! {
     static QUEUE: RefCell<VecDeque<Msg>> = const { RefCell::new(VecDeque::new()) };
     static KEYS: RefCell<KeyTable> = RefCell::new(KeyTable::default());
 }
+
+/// Test aid (WINMGR_ACCEPT_INJECTED=1): react to synthetic key presses too.
+static ACCEPT_INJECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The hidden main window, readable from other threads (console handler).
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -214,7 +218,8 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         return CallNextHookEx(None, code, wp, lp);
     }
     let kb = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-    if kb.flags.0 & LLKHF_INJECTED != 0 || is_modifier(kb.vkCode) {
+    let injected = kb.flags.0 & LLKHF_INJECTED != 0 && !ACCEPT_INJECTED.load(Ordering::Relaxed);
+    if injected || is_modifier(kb.vkCode) || kb.vkCode == VK_MASK as u32 {
         return CallNextHookEx(None, code, wp, lp);
     }
     let vk = kb.vkCode;
@@ -283,7 +288,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let _ = KillTimer(Some(hwnd), TIMER_DISPLAY);
                     push(Msg::Event(Event::DisplayChanged));
                 }
-                TIMER_PINS => refresh_pins(),
+                TIMER_PINS => {
+                    SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
+                    refresh_pins();
+                }
                 _ => {}
             }
             LRESULT(0)
@@ -309,6 +317,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        tray::WM_TRAY => {
+            // Left or right click on the notification-area icon.
+            let event = (lp.0 & 0xFFFF) as u32;
+            if event == WM_RBUTTONUP || event == WM_LBUTTONUP {
+                match tray::menu(hwnd) {
+                    Some(tray::Choice::Reload) => push(Msg::Command(Command::Reload)),
+                    Some(tray::Choice::Retile) => push(Msg::Command(Command::Retile)),
+                    Some(tray::Choice::Exit) => push(Msg::Command(Command::Exit)),
+                    Some(tray::Choice::EditConfig) => {
+                        if let Some(path) = with_app(|app| app.config_path.clone()) {
+                            tray::open_file(&path);
+                        }
+                    }
+                    Some(tray::Choice::OpenLog) => tray::open_file(&crate::logging::path()),
+                    None => {}
+                }
+            }
+            LRESULT(0)
+        }
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wp.0 != 0 {
@@ -327,6 +354,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => {
             if msg != 0 && msg == TASKBAR_CREATED.with(|t| t.get()) {
                 // Explorer restarted: the taskbar was rebuilt.
+                tray::add(hwnd);
                 SetTimer(Some(hwnd), TIMER_PINS, 3000, None);
             }
             DefWindowProcW(hwnd, msg, wp, lp)
@@ -500,6 +528,7 @@ fn shutdown() {
         // State is busy (re-entrant call): fall back to the global records.
         platform::emergency_restore();
     }
+    tray::remove(main_hwnd());
     log!("exiting, windows restored");
     unsafe {
         let _ = DestroyWindow(main_hwnd());
@@ -515,6 +544,7 @@ pub fn run(opts: Options) -> Result<(), String> {
             return Err("winmgr is already running".into());
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        ACCEPT_INJECTED.store(std::env::var_os("WINMGR_ACCEPT_INJECTED").is_some(), Ordering::Relaxed);
 
         // Configuration.
         match config::ensure_exists(&opts.config_path) {
@@ -568,6 +598,17 @@ pub fn run(opts: Options) -> Result<(), String> {
         let mut sys = WinSys;
         let mut wm = Wm::new(cfg, &mut sys);
         wm.only_exe = opts.only_exe.as_ref().map(|s| s.to_ascii_lowercase());
+        // Learn the taskbar order first so open pinned apps land on their layers.
+        if wm.cfg.pinned.enabled {
+            match taskbar::pins() {
+                Ok(list) => {
+                    let pins: Vec<Pin> = list.into_iter().map(|(_, p)| p).collect();
+                    wm.router.set_pins(&pins);
+                    log!("taskbar: {} pinned apps mapped to layers", wm.router.pin_count());
+                }
+                Err(e) => log!("taskbar could not be read ({e}); Win+number routing still works"),
+            }
+        }
         wm.adopt_all(&mut sys);
         log!(
             "started: {} monitors, {} windows managed ({} tiled)",
@@ -578,8 +619,8 @@ pub fn run(opts: Options) -> Result<(), String> {
         let mut app = App { wm, sys, bar: None, config_path: opts.config_path, no_bar: opts.no_bar };
         app.make_bar();
         APP.with(|a| *a.borrow_mut() = Some(app));
-        refresh_pins();
         SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
+        tray::add(hwnd);
 
         // Hooks. Each range is separate so unrelated events never wake us.
         let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;

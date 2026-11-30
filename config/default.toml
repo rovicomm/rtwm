@@ -38,6 +38,7 @@ enabled = true
 hint_timeout_ms = 5000   # how long after Win+N a new window is sent to layer N
 route = "first_window"   # "first_window": only an app's first window; "all_windows": every window
 follow = true            # switch the primary monitor to that layer
+route_existing = true    # at startup, also send already-open pinned apps to their layers
 
 # Force an app to a layer regardless of taskbar position (digit 1..9, 0):
 # [pinned.overrides]

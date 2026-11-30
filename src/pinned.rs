@@ -79,6 +79,7 @@ impl PinnedRouter {
 
     /// Replace the pin map from exe paths only: `exes[i]` is what position
     /// `i` launches, `None` where unknown (the position still counts).
+    #[cfg(test)]
     pub fn set_pin_order(&mut self, exes: &[Option<String>]) {
         let pins: Vec<Pin> =
             exes.iter().map(|e| Pin { app_id: String::new(), exe: e.clone(), pinned: true }).collect();
@@ -135,6 +136,7 @@ impl PinnedRouter {
     /// Decide the layer for a new main window, or `None` to use the focused
     /// layer. `has_other_window` says whether the same app already has a
     /// managed window. Consumes the hint when it is used.
+    #[cfg(test)]
     pub fn route(&mut self, exe: &str, has_other_window: bool, now_ms: u64) -> Option<(usize, RouteSource)> {
         self.route_app("", exe, has_other_window, now_ms)
     }
