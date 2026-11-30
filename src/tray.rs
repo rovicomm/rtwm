@@ -2,12 +2,14 @@
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, SetForegroundWindow, TrackPopupMenu,
-    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, LoadIconW, LoadImageW,
+    SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, IMAGE_ICON, LR_SHARED, SM_CXSMICON, SM_CYSMICON,
+    MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     WM_APP,
 };
 
@@ -24,6 +26,28 @@ pub enum Choice {
     Exit,
 }
 
+/// winmgr's own icon (resource 1 in the exe, see build.rs) at the small-icon
+/// size, or the stock application icon if it cannot be loaded.
+fn icon() -> HICON {
+    unsafe {
+        let own = GetModuleHandleW(None).ok().and_then(|hinst| {
+            LoadImageW(
+                Some(hinst.into()),
+                PCWSTR(1 as *const u16),
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_SHARED,
+            )
+            .ok()
+        });
+        match own {
+            Some(h) => HICON(h.0),
+            None => LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+        }
+    }
+}
+
 fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -31,7 +55,7 @@ fn data(hwnd: HWND) -> NOTIFYICONDATAW {
         uID: ICON_ID,
         uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() },
+        hIcon: icon(),
         ..Default::default()
     };
     for (i, c) in "winmgr".encode_utf16().enumerate() {

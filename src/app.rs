@@ -377,7 +377,22 @@ fn drain() {
         let Some(msg) = QUEUE.with(|q| q.borrow_mut().pop_front()) else { break };
         let outcome = with_app(|app| match msg {
             Msg::Event(ev) => {
+                let layout = |app: &App| app.wm.monitors.iter().map(|m| m.info.clone()).collect::<Vec<_>>();
+                let before = (ev == Event::DisplayChanged).then(|| layout(app));
                 app.wm.handle_event(&mut app.sys, ev);
+                if let Some(before) = before {
+                    let after = layout(app);
+                    if before != after {
+                        let list: Vec<String> = after
+                            .iter()
+                            .map(|m| {
+                                let primary = if m.primary { " primary" } else { "" };
+                                format!("{} {}x{} at ({},{}){primary}", m.device, m.rect.w, m.rect.h, m.rect.x, m.rect.y)
+                            })
+                            .collect();
+                        log!("display changed: {}", list.join(", "));
+                    }
+                }
                 if let Event::Destroyed(win) = ev {
                     platform::forget(win);
                 }

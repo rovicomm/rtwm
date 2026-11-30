@@ -38,6 +38,8 @@ struct Fake {
     desktop_focused: u32,
     closed: Vec<WinId>,
     launched: Vec<String>,
+    /// How often winmgr asked for the hidden windows to be put out of sight again.
+    reseated: u32,
 }
 
 impl Fake {
@@ -144,6 +146,9 @@ impl Sys for Fake {
         if let Some(w) = self.wins.get_mut(&win) {
             w.cloaked = on;
         }
+    }
+    fn reseat_hidden(&mut self) {
+        self.reseated += 1;
     }
     fn focus(&mut self, win: WinId) {
         self.fg = win;
@@ -785,11 +790,122 @@ fn unplugging_a_monitor_moves_its_windows_to_the_primary() {
     assert_eq!(wm.monitors.len(), 1);
     assert_eq!(wm.windows[&2].monitor, 0);
     assert_eq!(sys.frame(1).w + 8 + sys.frame(2).w, AREA.w);
-    // Plugging it back in leaves windows where they are but restores a second monitor.
+    // Plugging it back in puts its window back on it.
     sys.mons = Fake::two_monitors().mons;
     wm.handle_event(&mut sys, Event::DisplayChanged);
     assert_eq!(wm.monitors.len(), 2);
-    assert_eq!(wm.windows[&2].monitor, 0);
+    assert_eq!(wm.windows[&2].monitor, 1);
+    assert_eq!(sys.frame(2), LEFT_AREA);
+    assert_eq!(sys.frame(1), AREA);
+}
+
+const LEFT_AREA: Rect = Rect::new(-1912, 8, 1904, 1016);
+
+/// What Windows reports while the primary monitor is switched off: the left
+/// monitor alone, now primary and at the origin.
+fn left_monitor_alone() -> Vec<MonitorInfo> {
+    vec![MonitorInfo {
+        device: r"\\.\DISPLAY2".into(),
+        rect: Rect::new(0, 0, 1920, 1080),
+        work: Rect::new(0, 0, 1920, 1032),
+        primary: true,
+        dpi: 96,
+    }]
+}
+
+#[test]
+fn a_monitor_that_switches_off_and_on_gets_its_layout_back() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::FocusWorkspace(2));
+    open(&mut wm, &mut sys, 3, main_window(EDGE, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::FocusMonitor(-1));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_LEFT));
+
+    // The primary goes dark: everything waits on the left monitor.
+    sys.mons = left_monitor_alone();
+    wm.handle_event(&mut sys, Event::DisplayChanged);
+    assert_eq!(wm.monitors.len(), 1);
+    assert!(wm.windows.values().all(|w| w.monitor == 0));
+    assert!(sys.reseated >= 1, "hidden windows are put out of sight for the new layout");
+    assert!(!sys.cloaked(2), "the window in use stays visible");
+    assert!(sys.cloaked(3));
+
+    // It comes back: same monitors, layers and tiles as before.
+    sys.mons = Fake::two_monitors().mons;
+    wm.handle_event(&mut sys, Event::DisplayChanged);
+    assert_eq!(wm.monitors.len(), 2);
+    assert_eq!((wm.windows[&1].monitor, wm.windows[&1].layer), (0, 0));
+    assert_eq!((wm.windows[&3].monitor, wm.windows[&3].layer), (0, 2));
+    assert_eq!((wm.windows[&2].monitor, wm.windows[&2].layer), (1, 0));
+    assert_eq!(wm.monitors[0].active, 2);
+    assert_eq!(sys.frame(3), AREA);
+    assert_eq!(sys.frame(1), AREA);
+    assert_eq!(sys.frame(2), LEFT_AREA);
+    assert!(!sys.cloaked(3) && !sys.cloaked(2) && sys.cloaked(1));
+}
+
+#[test]
+fn a_window_placed_by_hand_while_its_monitor_was_away_stays_put() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::FocusMonitor(-1));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_LEFT));
+    sys.mons.truncate(1);
+    wm.handle_event(&mut sys, Event::DisplayChanged);
+    wm.handle_command(&mut sys, Command::MoveToWorkspace(4));
+    sys.mons = Fake::two_monitors().mons;
+    wm.handle_event(&mut sys, Event::DisplayChanged);
+    assert_eq!((wm.windows[&2].monitor, wm.windows[&2].layer), (0, 4));
+    assert_eq!(sys.frame(2), AREA);
+}
+
+#[test]
+fn retile_starts_from_the_monitors_as_they_are() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    // The resolution changed and winmgr was never told.
+    sys.mons[0].rect = Rect::new(0, 0, 1600, 900);
+    sys.mons[0].work = Rect::new(0, 0, 1600, 852);
+    let before = sys.reseated;
+    wm.handle_command(&mut sys, Command::Retile);
+    assert_eq!(sys.frame(1), Rect::new(8, 8, 1584, 836));
+    assert!(sys.reseated > before);
+}
+
+#[test]
+fn a_float_left_outside_every_monitor_comes_back() {
+    let (mut wm, mut sys) = setup();
+    wm.handle_command(&mut sys, Command::FocusMonitor(-1));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_LEFT));
+    open(&mut wm, &mut sys, 5, dialog(2, Rect::new(-1000, 300, 420, 180)));
+    assert!(wm.windows[&5].floating);
+    sys.mons.truncate(1);
+    wm.handle_event(&mut sys, Event::DisplayChanged);
+    let f = sys.frame(5);
+    assert_eq!((f.w, f.h), (420, 180), "moved, not resized");
+    assert!(f.x >= 0 && f.right() <= 2048 && f.y >= 0 && f.bottom() <= 1104, "on the remaining monitor: {f:?}");
+}
+
+#[test]
+fn tiles_windows_moves_after_a_display_change_are_put_back_not_floated() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_event(&mut sys, Event::DisplayChanged);
+    for _ in 0..3 {
+        sys.wins.get_mut(&1).unwrap().frame = Rect::new(50, 50, 800, 600);
+        wm.handle_event(&mut sys, Event::LocationChanged(1));
+        sys.now += 100;
+        wm.handle_event(&mut sys, Event::Tick);
+        assert_eq!(sys.frame(1), AREA);
+    }
+    assert!(!wm.windows[&1].floating);
+    // A move nobody reported is caught by the check a moment later.
+    sys.wins.get_mut(&1).unwrap().frame = Rect::new(50, 50, 800, 600);
+    sys.now += 1500;
+    wm.handle_event(&mut sys, Event::Tick);
+    assert_eq!(sys.frame(1), AREA);
+    assert_eq!(wm.next_deadline(), None);
 }
 
 #[test]
