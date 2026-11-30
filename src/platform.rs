@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW,
     GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
     IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
-    ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
+    ShowWindow, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER,
     SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WM_CLOSE,
 };
@@ -57,6 +57,8 @@ static MOVED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 static RAISED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 /// Windows winmgr is currently hiding.
 static HIDDEN: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
+/// Of those, the ones hidden with `SW_HIDE`, which must be shown again.
+static UNSHOWN: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 
 fn with<T, R>(m: &Mutex<Option<T>>, f: impl FnOnce(&mut T) -> R) -> R
 where
@@ -406,6 +408,7 @@ pub fn forget(win: WinId) {
     with(&PLACEMENTS, |p| p.remove(&win));
     with(&MOVED, |m| m.remove(&win));
     with(&HIDDEN, |h| h.remove(&win));
+    with(&UNSHOWN, |u| u.remove(&win));
     with(&PARKED, |p| p.remove(&win));
     with(&RAISED, |r| r.remove(&win));
 }
@@ -413,6 +416,10 @@ pub fn forget(win: WinId) {
 /// How windows on hidden layers are hidden.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HideMethod {
+    /// Sink the window to the bottom of the stack. It keeps its place on
+    /// screen, so it shows wherever the visible layer does not cover it. It
+    /// stays in the taskbar and Alt-Tab; activating it brings its layer back.
+    Behind,
     /// Park the window just outside the screen. It stays in the taskbar and
     /// Alt-Tab, so activating it there brings its layer back.
     Offscreen,
@@ -427,7 +434,7 @@ pub fn set_hide_method(m: HideMethod) {
 }
 
 fn hide_method() -> HideMethod {
-    HIDE_METHOD.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(HideMethod::Offscreen)
+    HIDE_METHOD.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(HideMethod::Behind)
 }
 
 /// A window parked off-screen: where it really belongs.
@@ -617,17 +624,47 @@ pub fn set_hidden(win: WinId, on: bool) {
             s.remove(&win);
         }
     });
-    match hide_method() {
-        HideMethod::Offscreen => {
-            if on {
-                park(win)
-            } else {
-                unpark(win)
+    if !on {
+        // Undo what was actually done to this window, which need not be the
+        // method configured now: the config may have been reloaded since.
+        unpark(win);
+        if with(&UNSHOWN, |u| u.remove(&win)) {
+            unsafe {
+                let _ = ShowWindow(h, SW_SHOWNA);
             }
         }
-        HideMethod::Hide => unsafe {
-            let _ = ShowWindow(h, if on { SW_HIDE } else { SW_SHOWNA });
-        },
+        if hide_method() == HideMethod::Behind {
+            restack(win, true);
+        }
+        return;
+    }
+    match hide_method() {
+        HideMethod::Behind => restack(win, false),
+        HideMethod::Offscreen => park(win),
+        HideMethod::Hide => {
+            with(&UNSHOWN, |u| u.insert(win));
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+}
+
+/// Lift a window to the top of the stack or sink it to the bottom, without
+/// moving or activating it.
+fn restack(win: WinId, up: bool) {
+    // Sinking a topmost window makes it an ordinary one, so a window winmgr
+    // keeps on top is put back there rather than just on top of the others.
+    let after = match (up, with(&RAISED, |r| r.contains(&win))) {
+        (false, _) => HWND_BOTTOM,
+        (true, true) => HWND_TOPMOST,
+        (true, false) => HWND_TOP,
+    };
+    unsafe {
+        let r = SetWindowPos(hwnd(win), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if debug() {
+            crate::log!("restack({win:#x}, up {up}) -> {r:?}");
+        }
     }
 }
 

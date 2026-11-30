@@ -35,13 +35,16 @@ pub struct General {
     pub outer_gap: i32,
     /// Extra space left free at the top of the bar's monitor.
     pub top_gap: i32,
-    /// "offscreen" (default) or "hide".
+    /// "behind" (default), "offscreen" or "hide".
     pub hide_method: String,
+    /// Layer keys held with the left Alt act on the primary monitor, with the
+    /// right Alt on the secondary. Off: they act on the focused monitor.
+    pub alt_picks_screen: bool,
 }
 
 impl Default for General {
     fn default() -> Self {
-        Self { inner_gap: 8, outer_gap: 8, top_gap: 30, hide_method: "offscreen".into() }
+        Self { inner_gap: 8, outer_gap: 8, top_gap: 30, hide_method: "behind".into(), alt_picks_screen: true }
     }
 }
 
@@ -353,8 +356,11 @@ impl Config {
                 return Err(format!("floating.{name} must be between 0.2 and 1.0, got {v}"));
             }
         }
-        if !matches!(self.general.hide_method.as_str(), "offscreen" | "hide") {
-            return Err(format!("general.hide_method must be 'offscreen' or 'hide', got '{}'", self.general.hide_method));
+        if !matches!(self.general.hide_method.as_str(), "behind" | "offscreen" | "hide") {
+            return Err(format!(
+                "general.hide_method must be 'behind', 'offscreen' or 'hide', got '{}'",
+                self.general.hide_method
+            ));
         }
         if !matches!(self.floating.on_self_move.as_str(), "float" | "retile") {
             return Err(format!("floating.on_self_move must be 'float' or 'retile', got '{}'", self.floating.on_self_move));
@@ -548,6 +554,12 @@ mod tests {
     #[test]
     fn invalid_values_are_rejected() {
         assert!(Config::parse("[general]\nhide_method = \"vanish\"").is_err());
+        assert_eq!(Config::default().general.hide_method, "behind");
+        assert!(Config::default().general.alt_picks_screen);
+        assert!(!Config::parse("[general]\nalt_picks_screen = false").unwrap().general.alt_picks_screen);
+        for method in ["behind", "offscreen", "hide"] {
+            assert!(Config::parse(&format!("[general]\nhide_method = \"{method}\"")).is_ok(), "{method}");
+        }
         assert!(Config::parse("[keybindings]\n\"alt+1\" = \"dance\"").is_err());
         assert!(Config::parse("[keybindings]\n\"alt+nokey\" = \"close\"").is_err());
         assert!(Config::parse("[bar]\nactive = \"blue\"").is_err());

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::classify::WindowInfo;
 use crate::config::Config;
 use crate::geometry::{Direction, Rect, Side};
-use crate::keys::Command;
+use crate::keys::{Command, Screen};
 use crate::tree::WinId;
 use crate::wm::{Event, LayerState, MonitorInfo, Outcome, Sys, Wm};
 
@@ -40,6 +40,8 @@ struct Fake {
     launched: Vec<String>,
     /// How often winmgr asked for the hidden windows to be put out of sight again.
     reseated: u32,
+    /// Windows brought back into view, in the order winmgr asked for them.
+    shown: Vec<WinId>,
 }
 
 impl Fake {
@@ -145,6 +147,9 @@ impl Sys for Fake {
     fn cloak(&mut self, win: WinId, on: bool) {
         if let Some(w) = self.wins.get_mut(&win) {
             w.cloaked = on;
+            if !on {
+                self.shown.push(win);
+            }
         }
     }
     fn reseat_hidden(&mut self) {
@@ -373,6 +378,23 @@ fn switching_layers_hides_and_shows_windows() {
 }
 
 #[test]
+fn a_layer_comes_back_tiles_first_then_floats() {
+    // Each window shown can land on top of the one before it, so the order
+    // decides what ends up in front.
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 7, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 5, main_window(EDGE, ON_PRIMARY));
+    open(&mut wm, &mut sys, 3, main_window(NOTEPAD, Rect::new(100, 100, 300, 200)));
+    assert!(wm.windows[&3].floating);
+    assert_eq!(wm.monitors[0].layers[0].last_focused, Some(5));
+
+    wm.handle_command(&mut sys, Command::FocusWorkspace(1));
+    sys.shown.clear();
+    wm.handle_command(&mut sys, Command::FocusWorkspace(0));
+    assert_eq!(sys.shown, vec![7, 5, 3], "tiles, the last focused one last, then the float");
+}
+
+#[test]
 fn move_to_layer_moves_the_window_and_follows_it() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
@@ -421,6 +443,71 @@ fn layers_are_independent_per_monitor() {
     assert_eq!(wm.monitors[0].active, 0, "the primary is unaffected");
     assert!(sys.cloaked(2));
     assert!(!sys.cloaked(1));
+}
+
+#[test]
+fn a_layer_key_can_name_its_screen_wherever_focus_is() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::FocusMonitor(-1));
+    assert_eq!(wm.focused_monitor, 1);
+
+    // Left Alt: the primary, although focus is on the other monitor.
+    wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Primary, 2));
+    assert_eq!((wm.monitors[0].active, wm.monitors[1].active), (2, 0));
+    assert_eq!(wm.focused_monitor, 0);
+    assert!(sys.cloaked(1));
+
+    // Right Alt: the secondary, although focus is now on the primary.
+    wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Secondary, 4));
+    assert_eq!((wm.monitors[0].active, wm.monitors[1].active), (2, 4));
+    assert_eq!(wm.focused_monitor, 1);
+}
+
+#[test]
+fn a_window_can_be_sent_to_a_layer_of_the_other_screen() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::MoveToLayerOn(Screen::Secondary, 3));
+
+    assert_eq!((wm.windows[&2].monitor, wm.windows[&2].layer), (1, 3));
+    assert_eq!(wm.monitors[1].active, 3, "the view follows the window");
+    assert_eq!(wm.monitors[0].active, 0, "the primary stays on its layer");
+    assert_eq!(sys.frame(2), Rect::new(-1912, 8, 1904, 1016), "alone on that layer");
+    assert_eq!(sys.frame(1), AREA, "the window left behind takes the freed space");
+    assert!(!sys.cloaked(1) && !sys.cloaked(2));
+    assert_eq!((sys.fg, wm.focused_monitor), (2, 1));
+
+    // And back with the left Alt, onto another layer of the primary.
+    wm.handle_command(&mut sys, Command::MoveToLayerOn(Screen::Primary, 6));
+    assert_eq!((wm.windows[&2].monitor, wm.windows[&2].layer), (0, 6));
+    assert_eq!(wm.monitors[0].active, 6);
+    assert_eq!(sys.frame(2), AREA);
+    assert!(sys.cloaked(1));
+}
+
+#[test]
+fn a_float_sent_to_the_other_screen_keeps_its_spot_there() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, Rect::new(100, 150, 300, 200)));
+    assert!(wm.windows[&1].floating);
+    wm.handle_command(&mut sys, Command::MoveToLayerOn(Screen::Secondary, 1));
+    assert_eq!(wm.windows[&1].monitor, 1);
+    assert_eq!(sys.frame(1), Rect::new(-1820, 150, 300, 200));
+}
+
+#[test]
+fn with_one_monitor_both_screens_are_that_monitor() {
+    let mut sys = Fake::two_monitors();
+    sys.mons.truncate(1);
+    let mut wm = Wm::new(Config::default(), &mut sys);
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Secondary, 2));
+    assert_eq!(wm.monitors[0].active, 2);
+    wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Primary, 0));
+    wm.handle_command(&mut sys, Command::MoveToLayerOn(Screen::Secondary, 5));
+    assert_eq!((wm.windows[&1].monitor, wm.windows[&1].layer), (0, 5));
 }
 
 #[test]
