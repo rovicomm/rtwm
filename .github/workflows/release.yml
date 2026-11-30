@@ -1,0 +1,85 @@
+name: Release
+
+# A pull request into `release` builds and tests winmgr.exe and attaches it to
+# the run. Merging it publishes that exe as a GitHub release tagged v<version>,
+# where <version> comes from Cargo.toml.
+on:
+  pull_request:
+    branches: [release]
+  push:
+    branches: [release]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # Link the C runtime into the exe so it runs without the VC++ redistributable.
+  RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the version from Cargo.toml
+        id: version
+        run: echo "version=$(cargo pkgid | sed 's/.*[#@]//')" >> "$GITHUB_OUTPUT"
+
+      - name: Check that this version is not released yet
+        run: |
+          tag="v${{ steps.version.outputs.version }}"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "::error file=Cargo.toml::$tag is already released. Raise the version in Cargo.toml."
+            exit 1
+          fi
+
+      - name: Update the Rust toolchain
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winmgr-v${{ steps.version.outputs.version }}
+          path: target/release/winmgr.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: winmgr-v${{ needs.build.outputs.version }}
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.build.outputs.version }}
+        run: |
+          sha256sum winmgr.exe > winmgr.exe.sha256
+          gh release create "$TAG" winmgr.exe winmgr.exe.sha256 \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "winmgr $TAG" \
+            --generate-notes
