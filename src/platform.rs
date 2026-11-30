@@ -19,7 +19,7 @@ use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW,
@@ -449,11 +449,22 @@ fn intersects(a: Rect, b: Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
 
-/// Where to park a window: just past an edge of its own monitor where no
-/// other monitor lies. Staying next to the same monitor keeps the window's
-/// scale factor unchanged, so it does not resize itself while hidden.
+/// Distance in pixels between two rectangles; 0 when they touch or overlap.
+fn gap(a: Rect, b: Rect) -> f64 {
+    let dx = (b.x - a.right()).max(a.x - b.right()).max(0) as f64;
+    let dy = (b.y - a.bottom()).max(a.y - b.bottom()).max(0) as f64;
+    dx.hypot(dy)
+}
+
+/// Where to park a window: just past an edge of its own monitor, at a spot
+/// that is clearly nearer to that monitor than to any other. Windows gives an
+/// off-screen window the scale factor of the nearest monitor, so a spot that
+/// is merely empty is not enough: beside a neighbour with a different scale
+/// the window would resize itself (or be moved) while hidden.
 fn park_position(wr: Rect, mons: &[MonitorInfo]) -> (i32, i32) {
     const MARGIN: i32 = 200;
+    /// How much farther every other monitor must be than the home monitor.
+    const CLEAR: f64 = 100.0;
     let (cx, cy) = wr.center();
     let home = mons
         .iter()
@@ -461,20 +472,49 @@ fn park_position(wr: Rect, mons: &[MonitorInfo]) -> (i32, i32) {
         .or_else(|| mons.iter().find(|m| m.primary))
         .map(|m| m.rect)
         .unwrap_or(Rect::new(0, 0, 1920, 1080));
+    let (below, above) = (home.bottom() + MARGIN, home.y - MARGIN - wr.h);
+    let (right, left) = (home.right() + MARGIN, home.x - MARGIN - wr.w);
+    // Centred on the home monitor along the edge, away from its corners.
+    let (mid_x, mid_y) = (home.x + (home.w - wr.w) / 2, home.y + (home.h - wr.h) / 2);
     let candidates = [
-        (wr.x, home.bottom() + MARGIN),
-        (wr.x, home.y - MARGIN - wr.h),
-        (home.right() + MARGIN, wr.y),
-        (home.x - MARGIN - wr.w, wr.y),
+        (wr.x, below),
+        (wr.x, above),
+        (right, wr.y),
+        (left, wr.y),
+        (mid_x, below),
+        (mid_x, above),
+        (right, mid_y),
+        (left, mid_y),
     ];
+    // How much nearer the spot is to home than to the nearest other monitor.
+    let mut best: Option<(f64, (i32, i32))> = None;
     for (x, y) in candidates {
         let r = Rect::new(x, y, wr.w, wr.h);
-        if !mons.iter().any(|m| intersects(r, m.rect)) {
+        if mons.iter().any(|m| intersects(r, m.rect)) {
+            continue;
+        }
+        let others = mons.iter().filter(|m| m.rect != home).map(|m| gap(r, m.rect)).fold(f64::INFINITY, f64::min);
+        let lead = others - gap(r, home);
+        if lead >= CLEAR {
             return (x, y);
         }
+        if best.is_none_or(|(b, _)| lead > b) {
+            best = Some((lead, (x, y)));
+        }
+    }
+    if let Some((_, spot)) = best {
+        return spot;
     }
     let bottom = mons.iter().map(|m| m.rect.bottom()).max().unwrap_or(1080);
     (wr.x, bottom + MARGIN)
+}
+
+fn debug() -> bool {
+    std::env::var_os("WINMGR_DEBUG").is_some()
+}
+
+fn window_dpi(win: WinId) -> u32 {
+    unsafe { GetDpiForWindow(hwnd(win)) }
 }
 
 fn park(win: WinId) {
@@ -482,12 +522,30 @@ fn park(win: WinId) {
         return;
     }
     let (Some(wr), Some(fr)) = (window_rect(win), frame_rect_raw(win)) else { return };
-    let (x, y) = park_position(wr, &monitors());
+    let mons = monitors();
+    let (x, y) = park_position(wr, &mons);
+    let dpi = window_dpi(win);
     with(&PARKED, |p| {
         p.insert(win, Parked { window: wr, frame: fr });
     });
     unsafe {
         let _ = SetWindowPos(hwnd(win), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    // The window may not be where it was put (it was resized or moved as it
+    // landed). Out of sight is what matters: try once more for what it is now.
+    let mut now = window_rect(win);
+    if let Some(r) = now.filter(|r| mons.iter().any(|m| intersects(*r, m.rect))) {
+        let (x, y) = park_position(r, &mons);
+        unsafe {
+            let _ = SetWindowPos(hwnd(win), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        now = window_rect(win);
+    }
+    if debug() {
+        crate::log!(
+            "park({win:#x}) from {wr:?} to ({x},{y}), now {now:?}, dpi {dpi} -> {}",
+            window_dpi(win)
+        );
     }
 }
 
@@ -496,15 +554,33 @@ fn unpark(win: WinId) {
     if !is_window(win) {
         return;
     }
-    unsafe {
-        let _ = SetWindowPos(
-            hwnd(win),
-            None,
-            p.window.x,
-            p.window.y,
-            p.window.w,
-            p.window.h,
-            SWP_NOZORDER | SWP_NOACTIVATE,
+    let dpi = window_dpi(win);
+    // Two passes: a window that changed scale factor on the way back sizes
+    // itself for the new one, which undoes the size it was just given.
+    let mut passes = 0;
+    for _ in 0..2 {
+        passes += 1;
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd(win),
+                None,
+                p.window.x,
+                p.window.y,
+                p.window.w,
+                p.window.h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        if window_rect(win) == Some(p.window) {
+            break;
+        }
+    }
+    if debug() {
+        crate::log!(
+            "unpark({win:#x}) to {:?} in {passes} pass(es), now {:?}, dpi {dpi} -> {}",
+            p.window,
+            window_rect(win),
+            window_dpi(win)
         );
     }
 }
@@ -788,7 +864,58 @@ impl Sys for WinSys {
 
 #[cfg(test)]
 mod tests {
-    use super::split_command;
+    use super::{gap, intersects, park_position, split_command};
+    use crate::geometry::Rect;
+    use crate::wm::MonitorInfo;
+
+    fn mon(x: i32, y: i32, w: i32, h: i32, primary: bool) -> MonitorInfo {
+        let rect = Rect::new(x, y, w, h);
+        MonitorInfo { device: format!("M{x},{y}"), rect, work: rect, primary, dpi: 96 }
+    }
+
+    /// Park `wr` (a window on `mons[home]`) and check the spot is out of sight
+    /// and clearly nearest to the home monitor.
+    fn assert_parks_by_home(wr: Rect, mons: &[MonitorInfo], home: usize) {
+        let (x, y) = park_position(wr, mons);
+        let r = Rect::new(x, y, wr.w, wr.h);
+        for m in mons {
+            assert!(!intersects(r, m.rect), "{r:?} is visible on {:?}", m.rect);
+        }
+        let to_home = gap(r, mons[home].rect);
+        for (i, m) in mons.iter().enumerate() {
+            if i != home {
+                assert!(gap(r, m.rect) >= to_home + 100.0, "{r:?} is too near {:?}", m.rect);
+            }
+        }
+    }
+
+    #[test]
+    fn single_monitor_parks_below_at_the_same_x() {
+        let mons = [mon(0, 0, 1920, 1080, true)];
+        assert_eq!(park_position(Rect::new(100, 50, 800, 600), &mons), (100, 1280));
+    }
+
+    #[test]
+    fn parking_stays_nearest_to_the_home_monitor_beside_a_portrait_one() {
+        // A portrait monitor right of the main reaches below it, so a spot
+        // under the main's right half is nearer to the portrait monitor.
+        for top in [0, -240, -480] {
+            let mons = [mon(0, 0, 2560, 1440, true), mon(2560, top, 1080, 1920, false)];
+            assert_parks_by_home(Rect::new(1, 1, 2558, 1438), &mons, 0); // full width
+            assert_parks_by_home(Rect::new(1277, 1, 1282, 1438), &mons, 0); // right half
+            assert_parks_by_home(Rect::new(1, 1, 1282, 1438), &mons, 0); // left half
+            assert_parks_by_home(Rect::new(2561, top + 1, 1078, 1918), &mons, 1);
+            assert_parks_by_home(Rect::new(2561, top + 961, 1078, 958), &mons, 1);
+        }
+    }
+
+    #[test]
+    fn parking_stays_nearest_to_a_smaller_monitor_left_of_the_main() {
+        let mons = [mon(0, 0, 2560, 1440, true), mon(-1920, 0, 1920, 1080, false)];
+        assert_parks_by_home(Rect::new(-1919, 1, 1918, 1078), &mons, 1);
+        assert_parks_by_home(Rect::new(-959, 1, 958, 1078), &mons, 1);
+        assert_parks_by_home(Rect::new(1, 1, 2558, 1438), &mons, 0);
+    }
 
     #[test]
     fn command_lines_split_into_program_and_arguments() {
