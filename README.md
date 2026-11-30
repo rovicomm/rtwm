@@ -32,6 +32,7 @@ If winmgr is ever killed while windows are hidden on other layers, run `winmgr r
 | `alt+shift+h/j/k/l` or arrows | Move the window left / down / up / right |
 | `alt+n` / `alt+p` | Focus the next / previous window on the layer, floats included |
 | `alt+t` | Float the window centred above the others (60% of the width, 80% of the height), and back |
+| `alt+enter` | Open a new terminal as a centred float on the current layer; `alt+t` tiles it |
 | `alt+f` | Full screen: fill the whole monitor, and back |
 | `alt+s` | Show the hidden stash layer, or return to the layer you were on |
 | `alt+shift+s` | Send the window to the stash layer and stay where you are |
@@ -100,6 +101,11 @@ reserve_space = true      # keep windows below the bar instead of drawing it ove
 color = "#2ab4ff"
 width = 2
 glow = 8                  # 0 for a plain line
+
+[terminal]
+command = "wt.exe -w new" # what alt+enter starts
+window_exe = "WindowsTerminal.exe"
+float = true              # false: tile it like any other window
 
 [floating]
 center_width = 0.6        # size of an alt+t float

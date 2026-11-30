@@ -21,6 +21,8 @@ const REFIX_DELAY_MS: u64 = 100;
 const REFIX_WINDOW_MS: u64 = 1500;
 /// Pixel tolerance when comparing where a window is with where it should be.
 const TOLERANCE: i32 = 2;
+/// How long after the terminal key a new terminal window is opened floating.
+const TERMINAL_HINT_MS: u64 = 8000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorInfo {
@@ -60,6 +62,8 @@ pub trait Sys {
     /// Give focus to the desktop so no hidden window keeps keyboard input.
     fn focus_desktop(&mut self);
     fn close(&mut self, win: WinId);
+    /// Start a program (command line with arguments).
+    fn launch(&mut self, command: &str);
     /// Put the window back where `remember` found it.
     fn restore(&mut self, win: WinId);
 }
@@ -165,6 +169,9 @@ pub struct Wm {
     refix: HashMap<WinId, u64>,
     pub router: PinnedRouter,
     suppress_switch_until: u64,
+    /// Set by the terminal key: the terminal window that appears before this
+    /// time opens as a centred float.
+    float_terminal_until: Option<u64>,
     dragging: Option<WinId>,
     /// Debug aid: only manage windows of this exe name.
     pub only_exe: Option<String>,
@@ -210,6 +217,7 @@ impl Wm {
             refix: HashMap::new(),
             router,
             suppress_switch_until: 0,
+            float_terminal_until: None,
             dragging: None,
             only_exe: None,
             changed: true,
@@ -459,6 +467,10 @@ impl Wm {
             None => verdict.is_float(),
         };
         let now = sys.now_ms();
+        // A terminal just started with the terminal key opens floating, here,
+        // regardless of where its taskbar pin would send it.
+        let centre = !floating && !adopting && self.take_terminal_hint(&info.exe, now);
+        let floating = floating || centre;
         let minimized = sys.is_minimized(win);
         // A minimized window has no meaningful on-screen frame; use the
         // rectangle it will restore to.
@@ -468,7 +480,10 @@ impl Wm {
 
         // Where does it go?
         let (mut mon, mut layer, mut follow) = (here, self.monitors[here].active, false);
-        if floating {
+        if centre {
+            mon = self.focused_monitor;
+            layer = self.monitors[mon].active;
+        } else if floating {
             // Dialogs live with their owner; other floats stay where they opened.
             if let Some(o) = self.windows.get(&info.owner) {
                 mon = o.monitor;
@@ -554,8 +569,44 @@ impl Wm {
             self.focused = Some(win);
             self.focused_monitor = mon;
         }
+        if centre {
+            self.raise_centered(sys, win);
+        }
         self.changed = true;
         true
+    }
+
+    /// Whether a new window is the terminal the user just asked for. Uses up
+    /// the request when it is.
+    fn take_terminal_hint(&mut self, exe: &str, now: u64) -> bool {
+        let Some(until) = self.float_terminal_until else { return false };
+        if now > until {
+            self.float_terminal_until = None;
+            return false;
+        }
+        let wanted = self.cfg.terminal.window_exe.trim();
+        if !wanted.is_empty() && exe_name(exe) != exe_name(wanted) {
+            return false;
+        }
+        self.float_terminal_until = None;
+        true
+    }
+
+    /// Place a floating window centred on its monitor at the configured size
+    /// and keep it above the tiles.
+    fn raise_centered(&mut self, sys: &mut dyn Sys, win: WinId) {
+        let Some(m) = self.windows.get(&win) else { return };
+        let work = self.monitors[m.monitor].info.work;
+        let fw = self.cfg.floating.center_width.clamp(0.2, 1.0);
+        let fh = self.cfg.floating.center_height.clamp(0.2, 1.0);
+        let (w, h) = ((work.w as f32 * fw).round() as i32, (work.h as f32 * fh).round() as i32);
+        let rect = Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h);
+        if sys.set_rect(win, rect) {
+            sys.set_topmost(win, true);
+            if let Some(m) = self.windows.get_mut(&win) {
+                m.raised = true;
+            }
+        }
     }
 
     fn unmanage(&mut self, sys: &mut dyn Sys, win: WinId) {
@@ -1121,21 +1172,18 @@ impl Wm {
                     self.monitors[m].layers[l].last_focused = Some(win);
                 } else {
                     // Out of the tiling: centred on its monitor, above the tiles.
-                    let work = self.monitors[self.windows[&win].monitor].info.work;
-                    let fw = self.cfg.floating.center_width.clamp(0.2, 1.0);
-                    let fh = self.cfg.floating.center_height.clamp(0.2, 1.0);
-                    let (w, h) = ((work.w as f32 * fw).round() as i32, (work.h as f32 * fh).round() as i32);
-                    let rect = Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h);
                     self.float_window(win);
-                    if sys.set_rect(win, rect) {
-                        sys.set_topmost(win, true);
-                        if let Some(m) = self.windows.get_mut(&win) {
-                            m.raised = true;
-                        }
-                    }
+                    self.raise_centered(sys, win);
                 }
                 self.apply(sys);
                 self.changed = true;
+            }
+            Command::OpenTerminal => {
+                let command = self.cfg.terminal.command.clone();
+                sys.launch(&command);
+                if self.cfg.terminal.float {
+                    self.float_terminal_until = Some(sys.now_ms() + TERMINAL_HINT_MS);
+                }
             }
             Command::Close => {
                 if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {

@@ -58,6 +58,8 @@ pub enum Command {
     Cycle(i32),
     Move(Side),
     ToggleFloating,
+    /// Start the configured terminal; its window opens floating.
+    OpenTerminal,
     /// Fill the whole monitor with the focused window, or put it back.
     ToggleFullscreen,
     /// Show the hidden stash layer, or return to the layer shown before it.
@@ -193,6 +195,7 @@ pub fn parse_command(s: &str) -> Result<Command, String> {
         },
         "move" => Command::Move(arg.and_then(parse_side).ok_or("'move' needs left|right|up|down")?),
         "toggle_floating" => Command::ToggleFloating,
+        "open_terminal" => Command::OpenTerminal,
         "toggle_fullscreen" => Command::ToggleFullscreen,
         "toggle_scratch" | "toggle_stash" => Command::ToggleScratch,
         "move_to_scratch" | "move_to_stash" => Command::MoveToScratch,
@@ -274,6 +277,8 @@ mod tests {
         assert_eq!(parse_command("move down").unwrap(), Command::Move(Side::Down));
         assert_eq!(parse_command("toggle_direction").unwrap(), Command::ToggleDirection);
         assert_eq!(parse_command("toggle_fullscreen").unwrap(), Command::ToggleFullscreen);
+        assert_eq!(parse_command("open_terminal").unwrap(), Command::OpenTerminal);
+        assert_eq!(parse_hotkey("alt+enter").unwrap(), Hotkey { mods: MOD_ALT, vk: 0x0D });
         assert_eq!(parse_command("toggle_scratch").unwrap(), Command::ToggleScratch);
         assert_eq!(parse_command("move_to_scratch").unwrap(), Command::MoveToScratch);
         assert_eq!(parse_command("focus_monitor next").unwrap(), Command::FocusMonitor(1));

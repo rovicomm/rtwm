@@ -37,6 +37,7 @@ struct Fake {
     mons: Vec<MonitorInfo>,
     desktop_focused: u32,
     closed: Vec<WinId>,
+    launched: Vec<String>,
 }
 
 impl Fake {
@@ -158,6 +159,9 @@ impl Sys for Fake {
     }
     fn close(&mut self, win: WinId) {
         self.closed.push(win);
+    }
+    fn launch(&mut self, command: &str) {
+        self.launched.push(command.to_string());
     }
     fn restore(&mut self, win: WinId) {
         if let Some(w) = self.wins.get_mut(&win) {
@@ -1240,4 +1244,90 @@ fn stashed_dialogs_travel_with_their_window() {
     wm.handle_command(&mut sys, Command::MoveToScratch);
     assert!(sys.cloaked(1) && sys.cloaked(2));
     assert_eq!(wm.windows[&2].layer, crate::keys::SCRATCH);
+}
+
+// --------------------------------------------------------------- terminal
+
+const TERMINAL: &str = r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe";
+// 60% x 80% of the primary work area, centred.
+const CENTRED: Rect = Rect::new(409, 110, 1229, 883);
+
+#[test]
+fn terminal_key_launches_the_terminal_and_its_window_opens_floating() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::OpenTerminal);
+    assert_eq!(sys.launched, vec!["wt.exe -w new".to_string()]);
+
+    open(&mut wm, &mut sys, 2, main_window(TERMINAL, Rect::new(200, 200, 1100, 700)));
+    assert!(wm.windows[&2].floating && wm.windows[&2].raised, "not tiled");
+    assert_eq!(sys.frame(2), CENTRED);
+    assert!(sys.wins[&2].topmost, "above the tiled windows");
+    assert_eq!(sys.frame(1), AREA, "the existing layout is untouched");
+
+    // alt+t puts it into the tiling.
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    assert!(!wm.windows[&2].floating);
+    assert!(!sys.wins[&2].topmost);
+    assert_eq!(sys.frame(1).w + 8 + sys.frame(2).w, AREA.w);
+}
+
+#[test]
+fn terminal_from_the_key_opens_here_not_on_its_pinned_layer() {
+    use crate::pinned::Pin;
+    let (mut wm, mut sys) = setup();
+    // The terminal is pinned third; normally its first window goes to layer 3.
+    wm.router.set_pins(&[Pin::default(), Pin::default(), Pin { app_id: String::new(), exe: Some(TERMINAL.into()), pinned: true }]);
+    wm.handle_command(&mut sys, Command::FocusWorkspace(6));
+    wm.handle_command(&mut sys, Command::OpenTerminal);
+    open(&mut wm, &mut sys, 1, main_window(TERMINAL, ON_PRIMARY));
+    assert_eq!(wm.windows[&1].layer, 6);
+    assert_eq!(wm.monitors[0].active, 6);
+    assert!(wm.windows[&1].raised);
+}
+
+#[test]
+fn terminal_float_lands_on_the_focused_monitor() {
+    let (mut wm, mut sys) = setup();
+    wm.handle_command(&mut sys, Command::FocusMonitor(-1));
+    wm.handle_command(&mut sys, Command::OpenTerminal);
+    // Windows opens it on the primary; winmgr brings it to where the user is.
+    open(&mut wm, &mut sys, 1, main_window(TERMINAL, ON_PRIMARY));
+    assert_eq!(wm.windows[&1].monitor, 1);
+    assert_eq!(sys.frame(1), Rect::new(-1536, 103, 1152, 826));
+}
+
+#[test]
+fn only_the_terminal_window_takes_the_float_and_only_once() {
+    let (mut wm, mut sys) = setup();
+    wm.handle_command(&mut sys, Command::OpenTerminal);
+    // Some other app opens first: it is tiled as usual.
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    assert!(!wm.windows[&1].floating);
+    open(&mut wm, &mut sys, 2, main_window(TERMINAL, ON_PRIMARY));
+    assert!(wm.windows[&2].raised);
+    // A later terminal opened some other way is an ordinary tiled window.
+    open(&mut wm, &mut sys, 3, main_window(TERMINAL, ON_PRIMARY));
+    assert!(!wm.windows[&3].floating);
+}
+
+#[test]
+fn terminal_float_request_expires() {
+    let (mut wm, mut sys) = setup();
+    wm.handle_command(&mut sys, Command::OpenTerminal);
+    sys.now += 20_000;
+    open(&mut wm, &mut sys, 1, main_window(TERMINAL, ON_PRIMARY));
+    assert!(!wm.windows[&1].floating);
+}
+
+#[test]
+fn terminal_can_be_configured_to_tile_or_to_another_program() {
+    let mut sys = Fake::two_monitors();
+    let cfg = Config::parse("[terminal]\ncommand = \"alacritty.exe\"\nwindow_exe = \"alacritty.exe\"\nfloat = false").unwrap();
+    let mut wm = Wm::new(cfg, &mut sys);
+    wm.handle_command(&mut sys, Command::OpenTerminal);
+    assert_eq!(sys.launched, vec!["alacritty.exe".to_string()]);
+    open(&mut wm, &mut sys, 1, main_window(r"C:\tools\alacritty.exe", ON_PRIMARY));
+    assert!(!wm.windows[&1].floating);
+    assert_eq!(sys.frame(1), AREA);
 }

@@ -18,6 +18,7 @@ pub struct Config {
     pub floating: Floating,
     pub bar: Bar,
     pub highlight: Highlight,
+    pub terminal: Terminal,
     pub pinned: Pinned,
     pub rules: Vec<Rule>,
     /// chord -> command. Merged over the built-in defaults; the value "none"
@@ -117,6 +118,25 @@ impl Default for Bar {
             occupied: "#7fc4ee".into(),
             empty: "#566076".into(),
         }
+    }
+}
+
+/// The terminal started by the `open_terminal` key.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Terminal {
+    /// Program and arguments to run.
+    pub command: String,
+    /// Exe name of the window that appears (the launcher may differ from it).
+    /// Empty matches whatever window opens next.
+    pub window_exe: String,
+    /// Open the new window as a centred float instead of tiling it.
+    pub float: bool,
+}
+
+impl Default for Terminal {
+    fn default() -> Self {
+        Self { command: "wt.exe -w new".into(), window_exe: "WindowsTerminal.exe".into(), float: true }
     }
 }
 
@@ -277,6 +297,7 @@ fn default_keybindings() -> BTreeMap<String, String> {
         ("alt+shift+up", "move up"),
         ("alt+shift+right", "move right"),
         ("alt+t", "toggle_floating"),
+        ("alt+enter", "open_terminal"),
         ("alt+f", "toggle_fullscreen"),
         ("alt+s", "toggle_scratch"),
         ("alt+shift+s", "move_to_scratch"),
@@ -321,6 +342,9 @@ impl Config {
             parse_color(c)?;
         }
         parse_color(&self.highlight.color)?;
+        if self.terminal.command.trim().is_empty() {
+            return Err("terminal.command must not be empty".into());
+        }
         if !(1..=12).contains(&self.highlight.width) || !(0..=40).contains(&self.highlight.glow) {
             return Err("highlight.width must be 1..12 and highlight.glow 0..40".into());
         }
@@ -472,6 +496,9 @@ mod tests {
         assert!(!c.bar.reserve_space, "the bar overlays windows by default");
         assert_eq!((c.floating.center_width, c.floating.center_height), (0.6, 0.8));
         assert_eq!(km[&parse_hotkey("alt+f").unwrap()], Command::ToggleFullscreen);
+        assert_eq!(km[&parse_hotkey("alt+enter").unwrap()], Command::OpenTerminal);
+        assert_eq!(c.terminal.command, "wt.exe -w new");
+        assert!(c.terminal.float);
         assert_eq!(km[&parse_hotkey("alt+s").unwrap()], Command::ToggleScratch);
         assert_eq!(km[&parse_hotkey("alt+shift+s").unwrap()], Command::MoveToScratch);
         assert!(c.highlight.enabled);
@@ -489,6 +516,9 @@ mod tests {
         assert_eq!(shipped.bar.background, builtin.bar.background);
         assert_eq!(shipped.bar.active, builtin.bar.active);
         assert_eq!(shipped.highlight.color, builtin.highlight.color);
+        assert_eq!(shipped.terminal.command, builtin.terminal.command);
+        assert_eq!(shipped.terminal.window_exe, builtin.terminal.window_exe);
+        assert_eq!(shipped.terminal.float, builtin.terminal.float);
         assert_eq!(shipped.highlight.width, builtin.highlight.width);
         assert_eq!(shipped.highlight.glow, builtin.highlight.glow);
         assert_eq!(shipped.floating.center_width, builtin.floating.center_width);
@@ -527,6 +557,7 @@ mod tests {
         assert!(Config::parse("[general]\nno_such_key = 1").is_err());
         assert!(Config::parse("[highlight]\ncolor = \"sky\"").is_err());
         assert!(Config::parse("[highlight]\nwidth = 0").is_err());
+        assert!(Config::parse("[terminal]\ncommand = \"\"").is_err());
         assert!(Config::parse("[floating]\ncenter_fraction = 1.5").is_err());
         assert!(Config::parse("[floating]\ncenter_height = 0.1").is_err());
         // The old single setting still loads and means the width.

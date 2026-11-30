@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::Mutex;
 
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -654,6 +656,44 @@ pub fn close(win: WinId) {
     }
 }
 
+/// Split a command line into the program and the rest. The program may be
+/// quoted if its path contains spaces.
+pub fn split_command(command: &str) -> (String, String) {
+    let c = command.trim();
+    if let Some(rest) = c.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            return (rest[..end].to_string(), rest[end + 1..].trim().to_string());
+        }
+    }
+    match c.split_once(char::is_whitespace) {
+        Some((file, args)) => (file.to_string(), args.trim().to_string()),
+        None => (c.to_string(), String::new()),
+    }
+}
+
+/// Start a program the way the Run dialog would (PATH and app aliases work).
+pub fn launch(command: &str) {
+    let (file, args) = split_command(command);
+    if file.is_empty() {
+        return;
+    }
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let (wfile, wargs) = (wide(&file), wide(&args));
+    unsafe {
+        let result = ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            PCWSTR(wfile.as_ptr()),
+            PCWSTR(wargs.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+        if result.0 as isize <= 32 {
+            crate::log!("could not start '{command}' (code {})", result.0 as isize);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ Sys impl
 
 pub struct WinSys;
@@ -704,7 +744,26 @@ impl Sys for WinSys {
     fn close(&mut self, win: WinId) {
         close(win)
     }
+    fn launch(&mut self, command: &str) {
+        launch(command)
+    }
     fn restore(&mut self, win: WinId) {
         restore(win)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_command;
+
+    #[test]
+    fn command_lines_split_into_program_and_arguments() {
+        assert_eq!(split_command("wt.exe -w new"), ("wt.exe".into(), "-w new".into()));
+        assert_eq!(split_command("  alacritty.exe  "), ("alacritty.exe".into(), String::new()));
+        assert_eq!(
+            split_command(r#""C:\Program Files\Term\term.exe" --flag "a b""#),
+            (r"C:\Program Files\Term\term.exe".into(), r#"--flag "a b""#.into())
+        );
+        assert_eq!(split_command(""), (String::new(), String::new()));
     }
 }
