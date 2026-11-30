@@ -50,8 +50,9 @@ OPTIONS
 Default keys: alt+1..0 switch layer, alt+shift+1..0 move window to layer,
 alt+v toggle split direction, alt+h/j/k/l focus, alt+shift+h/j/k/l move,
 alt+n / alt+p next / previous window, alt+t float centred and back,
-alt+enter new floating terminal, alt+f full screen and back, alt+s show / leave the hidden stash layer,
-alt+shift+s send window to the stash layer, alt+w close,
+alt+shift+enter new floating terminal, alt+f full screen and back,
+alt+s show / put away stashed windows (drawn on top), alt+shift+s stash
+the window (or bring a stashed one back), alt+w close,
 alt+shift+r reload, alt+shift+e exit.
 ";
 
@@ -264,7 +265,7 @@ fn main() {
         "test-window" => {
             let title = args.get(1).cloned().unwrap_or_else(|| "winmgr test".into());
             let num = |i: usize, d: i32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
-            app::test_window(&title, num(2, 200), num(3, 200), has("--dialog"));
+            app::test_window(&title, num(2, 200), num(3, 200), has("--dialog"), has("--activate"));
             0
         }
         "config-path" => {

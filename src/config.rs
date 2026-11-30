@@ -297,7 +297,7 @@ fn default_keybindings() -> BTreeMap<String, String> {
         ("alt+shift+up", "move up"),
         ("alt+shift+right", "move right"),
         ("alt+t", "toggle_floating"),
-        ("alt+enter", "open_terminal"),
+        ("alt+shift+enter", "open_terminal"),
         ("alt+f", "toggle_fullscreen"),
         ("alt+s", "toggle_scratch"),
         ("alt+shift+s", "move_to_scratch"),
@@ -496,7 +496,8 @@ mod tests {
         assert!(!c.bar.reserve_space, "the bar overlays windows by default");
         assert_eq!((c.floating.center_width, c.floating.center_height), (0.6, 0.8));
         assert_eq!(km[&parse_hotkey("alt+f").unwrap()], Command::ToggleFullscreen);
-        assert_eq!(km[&parse_hotkey("alt+enter").unwrap()], Command::OpenTerminal);
+        assert_eq!(km[&parse_hotkey("alt+shift+enter").unwrap()], Command::OpenTerminal);
+        assert!(!km.contains_key(&parse_hotkey("alt+enter").unwrap()), "alt+enter is left to apps");
         assert_eq!(c.terminal.command, "wt.exe -w new");
         assert!(c.terminal.float);
         assert_eq!(km[&parse_hotkey("alt+s").unwrap()], Command::ToggleScratch);

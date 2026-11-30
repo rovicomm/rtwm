@@ -44,7 +44,7 @@ width = 2               # line thickness
 glow = 8                # soft glow beyond the line; 0 for a plain line
 
 [terminal]
-# alt+enter starts this. Its window opens as a centred float on the layer you
+# alt+shift+enter starts this. Its window opens as a centred float on the layer you
 # are on; press alt+t to put it into the tiling.
 command = "wt.exe -w new"
 window_exe = "WindowsTerminal.exe"   # exe of the window that appears
@@ -82,10 +82,10 @@ route_existing = true    # at startup, also send already-open pinned apps to the
 #   alt+shift+h/j/k/l     move left/down/up/right
 #   alt+n / alt+p         focus next / prev     (cycles every window on the layer, floats too)
 #   alt+t                 toggle_floating       (float centred above the others, and back)
-#   alt+enter             open_terminal         (new terminal, floating; alt+t tiles it)
+#   alt+shift+enter       open_terminal         (new terminal, floating; alt+t tiles it)
 #   alt+f                 toggle_fullscreen     (fill the whole monitor, and back)
-#   alt+s                 toggle_scratch        (show the hidden stash layer / return to where you were)
-#   alt+shift+s           move_to_scratch       (send the window to the stash layer, staying where you are)
+#   alt+s                 toggle_scratch        (show stashed windows on top of the current ones / put them away)
+#   alt+shift+s           move_to_scratch       (stash the window out of sight; on a stashed window: bring it back)
 #   alt+w                 close
 #   alt+comma / period    focus_monitor prev / next
 #   alt+shift+comma/period  move_to_monitor prev / next

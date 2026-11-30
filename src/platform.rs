@@ -631,7 +631,7 @@ pub fn set_topmost(win: WinId, on: bool) {
         }
     });
     unsafe {
-        let _ = SetWindowPos(
+        let r = SetWindowPos(
             hwnd(win),
             Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }),
             0,
@@ -640,6 +640,14 @@ pub fn set_topmost(win: WinId, on: bool) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
+        if std::env::var_os("WINMGR_DEBUG").is_some() {
+            crate::log!(
+                "set_topmost({win:#x}, {on}) -> {r:?}, ex now {:#x}, foreground {:#x} ({})",
+                styles(win).1,
+                foreground(),
+                class_name(foreground())
+            );
+        }
     }
 }
 

@@ -2,7 +2,8 @@
 
 A small tiling window manager for Windows 11, in the spirit of GlazeWM + Zebar.
 
-- **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by winmgr, plus a hidden stash layer on `alt+s` for quick recall.
+- **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by winmgr.
+- **Stash**: park a window with `alt+shift+s` and recall it on top of anything with `alt+s`.
 - **Tiling**: a new window takes half of the focused window's space.
 - **Top bar**: a small translucent pill at the top centre showing the layers and the date and time, drawn over your windows.
 - **Focus highlight**: a thin glowing blue outline around the active window.
@@ -32,10 +33,10 @@ If winmgr is ever killed while windows are hidden on other layers, run `winmgr r
 | `alt+shift+h/j/k/l` or arrows | Move the window left / down / up / right |
 | `alt+n` / `alt+p` | Focus the next / previous window on the layer, floats included |
 | `alt+t` | Float the window centred above the others (60% of the width, 80% of the height), and back |
-| `alt+enter` | Open a new terminal as a centred float on the current layer; `alt+t` tiles it |
+| `alt+shift+enter` | Open a new terminal as a centred float on the current layer; `alt+t` tiles it |
 | `alt+f` | Full screen: fill the whole monitor, and back |
-| `alt+s` | Show the hidden stash layer, or return to the layer you were on |
-| `alt+shift+s` | Send the window to the stash layer and stay where you are |
+| `alt+s` | Draw the stashed windows on top of the current ones, or put them away |
+| `alt+shift+s` | Stash the window out of sight; on a stashed window, bring it back |
 | `alt+w` | Close the window |
 | `alt+comma` / `alt+period` | Focus previous / next monitor |
 | `alt+shift+comma` / `alt+shift+period` | Move the window to the previous / next monitor |
@@ -49,9 +50,15 @@ With the mouse: drag a tiled window onto another to swap them, drag it to the ot
 
 `Win+number` is never captured. Windows keeps handling it; winmgr only watches it to know which layer the app belongs on.
 
-## Stash layer
+## Stash
 
-Each monitor has one extra layer that is not on a number key. `alt+shift+s` sends the focused window there without changing what you are looking at. `alt+s` brings the stash layer up, and `alt+s` again returns to the layer you came from. While the stash layer is showing, `alt+shift+s` sends the focused window back to that layer, and `alt+shift+number` moves it to any layer. The bar shows it as `S`.
+The stash is a place to park a window for quick recall. It is not a layer you switch to: recalled windows are drawn on top of whatever you are looking at, like an `alt+t` float, and nothing underneath moves.
+
+- `alt+shift+s` stashes the focused window. It goes out of sight and you stay where you are.
+- `alt+s` draws the stashed windows centred on top of the current layer, on the monitor you are on, and focuses the newest. `alt+s` again puts them away.
+- On a stashed window, `alt+shift+s` or `alt+t` brings it back into the layer that is showing, and `alt+shift+number` sends it to that layer.
+- Switching layers while the stash is showing leaves it on top. Several stashed windows are stepped so each stays reachable; `alt+n` moves between them.
+- The bar shows the stash as `S`: marked when it holds something, highlighted while it is showing.
 
 ## How windows are treated
 
@@ -103,7 +110,7 @@ width = 2
 glow = 8                  # 0 for a plain line
 
 [terminal]
-command = "wt.exe -w new" # what alt+enter starts
+command = "wt.exe -w new" # what alt+shift+enter starts
 window_exe = "WindowsTerminal.exe"
 float = true              # false: tile it like any other window
 

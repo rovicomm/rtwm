@@ -113,16 +113,18 @@ pub struct Layer {
 #[derive(Debug, Clone)]
 pub struct Monitor {
     pub info: MonitorInfo,
-    /// The numbered layers followed by the hidden stash layer.
+    /// The numbered layers followed by the stash, which is not a view of its
+    /// own: its windows are floats drawn over whichever layer is showing.
     pub layers: Vec<Layer>,
+    /// The numbered layer on screen. Never the stash.
     pub active: usize,
-    /// The numbered layer shown before the stash layer was brought up.
-    pub previous: usize,
+    /// Whether the stashed windows are currently drawn on this monitor.
+    pub stash_shown: bool,
 }
 
 impl Monitor {
     fn new(info: MonitorInfo) -> Self {
-        Self { info, layers: vec![Layer::default(); TOTAL_LAYERS], active: 0, previous: 0 }
+        Self { info, layers: vec![Layer::default(); TOTAL_LAYERS], active: 0, stash_shown: false }
     }
 }
 
@@ -143,6 +145,9 @@ pub struct Managed {
     pub fullscreen: bool,
     /// Where a floating window was before it went full screen.
     pub before_fullscreen: Option<Rect>,
+    /// Set while the window is stashed: when it was stashed (for ordering)
+    /// and whether it was tiled before, so it can go back the same way.
+    pub stash: Option<(u64, bool)>,
     pub minimized: bool,
     pub cloaked: bool,
     /// The tile we last asked for.
@@ -172,6 +177,8 @@ pub struct Wm {
     /// Set by the terminal key: the terminal window that appears before this
     /// time opens as a centred float.
     float_terminal_until: Option<u64>,
+    /// Counts stash operations so stashed windows keep their order.
+    stash_seq: u64,
     dragging: Option<WinId>,
     /// Debug aid: only manage windows of this exe name.
     pub only_exe: Option<String>,
@@ -218,6 +225,7 @@ impl Wm {
             router,
             suppress_switch_until: 0,
             float_terminal_until: None,
+            stash_seq: 0,
             dragging: None,
             only_exe: None,
             changed: true,
@@ -261,11 +269,15 @@ impl Wm {
 
     pub fn layer_states(&self, mon: usize) -> [LayerState; TOTAL_LAYERS] {
         let mut out = [LayerState::Empty; TOTAL_LAYERS];
-        for w in self.windows.values().filter(|w| w.monitor == mon) {
+        // The stash is shared: it is occupied whichever monitor holds it.
+        for w in self.windows.values().filter(|w| w.monitor == mon || w.layer == SCRATCH) {
             out[w.layer] = LayerState::Occupied;
         }
         if let Some(m) = self.monitors.get(mon) {
             out[m.active] = LayerState::Active;
+            if m.stash_shown {
+                out[SCRATCH] = LayerState::Active;
+            }
         }
         out
     }
@@ -273,6 +285,13 @@ impl Wm {
     /// Earliest time `Event::Tick` needs to run, if anything is waiting.
     pub fn next_deadline(&self) -> Option<u64> {
         self.pending.values().chain(self.refix.values()).copied().min()
+    }
+
+    /// Whether windows of `layer` are on screen on monitor `mon`: the layer
+    /// is the one showing, or it is the stash and the stash is drawn there.
+    fn layer_showing(&self, mon: usize, layer: usize) -> bool {
+        let m = &self.monitors[mon];
+        m.active == layer || (layer == SCRATCH && m.stash_shown)
     }
 
     pub fn is_tiled(&self, win: WinId) -> bool {
@@ -376,7 +395,7 @@ impl Wm {
         let wanted: Vec<(WinId, bool)> = self
             .windows
             .values()
-            .map(|w| (w.win, self.monitors[w.monitor].active != w.layer))
+            .map(|w| (w.win, !self.layer_showing(w.monitor, w.layer)))
             .collect();
         // Show first, then hide, so the screen is never blank in between.
         for (win, hide) in wanted.iter().filter(|(_, h)| !h) {
@@ -389,12 +408,9 @@ impl Wm {
 
     /// Show `layer` on monitor `mon`.
     fn show_layer(&mut self, sys: &mut dyn Sys, mon: usize, layer: usize) {
-        let old = self.monitors[mon].active;
-        if old == layer {
+        // The stash is an overlay, never a view.
+        if layer == SCRATCH || self.monitors[mon].active == layer {
             return;
-        }
-        if old != SCRATCH {
-            self.monitors[mon].previous = old;
         }
         self.monitors[mon].active = layer;
         self.apply(sys); // position while still hidden
@@ -539,6 +555,7 @@ impl Wm {
                 raised: false,
                 fullscreen: false,
                 before_fullscreen: None,
+                stash: None,
                 minimized,
                 cloaked: false,
                 target: None,
@@ -553,14 +570,20 @@ impl Wm {
             self.monitors[mon].layers[layer].last_focused = Some(win);
         }
 
-        if self.monitors[mon].active != layer {
+        if !self.layer_showing(mon, layer) {
             // The window belongs to a layer that is not showing. Follow it when
             // asked to, or when it already has the user's focus; otherwise hide it.
             // While adopting at startup the view must not change under the
             // windows still to come; `adopt_all` follows the focused one after.
             if !adopting && (follow || sys.foreground() == win) {
-                self.show_layer(sys, mon, layer);
-                self.focused_monitor = mon;
+                if layer == SCRATCH {
+                    // A dialog of a stashed window: bring the stash up with it.
+                    let here = self.focused_monitor;
+                    self.show_stash(sys, here);
+                } else {
+                    self.show_layer(sys, mon, layer);
+                    self.focused_monitor = mon;
+                }
             } else {
                 self.set_cloak(sys, win, true);
             }
@@ -570,7 +593,14 @@ impl Wm {
             self.focused_monitor = mon;
         }
         if centre {
-            self.raise_centered(sys, win);
+            // Windows does not hand focus to a window started from the
+            // background, so give it to the terminal the user just asked for.
+            // Focus comes first: Windows ignores a request to keep a window
+            // on top while it has never been activated.
+            self.focused = Some(win);
+            self.focused_monitor = mon;
+            sys.focus(win);
+            self.raise_centered(sys, win, 0);
         }
         self.changed = true;
         true
@@ -594,13 +624,13 @@ impl Wm {
 
     /// Place a floating window centred on its monitor at the configured size
     /// and keep it above the tiles.
-    fn raise_centered(&mut self, sys: &mut dyn Sys, win: WinId) {
+    fn raise_centered(&mut self, sys: &mut dyn Sys, win: WinId, offset: i32) {
         let Some(m) = self.windows.get(&win) else { return };
         let work = self.monitors[m.monitor].info.work;
         let fw = self.cfg.floating.center_width.clamp(0.2, 1.0);
         let fh = self.cfg.floating.center_height.clamp(0.2, 1.0);
         let (w, h) = ((work.w as f32 * fw).round() as i32, (work.h as f32 * fh).round() as i32);
-        let rect = Rect::new(work.x + (work.w - w) / 2, work.y + (work.h - h) / 2, w, h);
+        let rect = Rect::new(work.x + (work.w - w) / 2 + offset, work.y + (work.h - h) / 2 + offset, w, h);
         if sys.set_rect(win, rect) {
             sys.set_topmost(win, true);
             if let Some(m) = self.windows.get_mut(&win) {
@@ -626,9 +656,15 @@ impl Wm {
         self.suppress_switch_until = now + SUPPRESS_SWITCH_MS;
         if self.focused == Some(win) {
             self.focused = None;
-            let visible = self.monitors[w.monitor].active == w.layer;
+            let visible = self.layer_showing(w.monitor, w.layer);
             if visible && !w.floating {
                 self.refocus(sys, w.monitor);
+            }
+        }
+        if w.stash.is_some() && !self.windows.values().any(|x| x.stash.is_some()) {
+            // The last stashed window is gone: nothing left to show.
+            for m in &mut self.monitors {
+                m.stash_shown = false;
             }
         }
         self.apply(sys);
@@ -684,9 +720,155 @@ impl Wm {
         } else {
             self.apply(sys);
             self.sync_cloaks(sys);
-            if self.monitors[mon].active != layer && self.focused.is_some_and(|f| moving.contains(&f)) {
+            if !self.layer_showing(mon, layer) && self.focused.is_some_and(|f| moving.contains(&f)) {
                 self.refocus(sys, mon);
             }
+        }
+        self.changed = true;
+    }
+
+    /// Stashed windows, oldest first.
+    fn stashed(&self) -> Vec<WinId> {
+        let mut v: Vec<(u64, WinId)> = self.windows.values().filter_map(|w| w.stash.map(|(seq, _)| (seq, w.win))).collect();
+        v.sort();
+        v.into_iter().map(|(_, w)| w).collect()
+    }
+
+    /// Draw the stashed windows over whatever is showing on monitor `mon`:
+    /// centred floats kept on top, the newest in front and focused. The
+    /// windows underneath are not touched. Returns false if nothing is stashed.
+    fn show_stash(&mut self, sys: &mut dyn Sys, mon: usize) -> bool {
+        let stashed = self.stashed();
+        if stashed.is_empty() {
+            return false;
+        }
+        // Bring everything on the stash (dialogs of stashed windows too) to
+        // this monitor.
+        let all: Vec<WinId> = self.windows.values().filter(|w| w.layer == SCRATCH).map(|w| w.win).collect();
+        for win in all {
+            if self.windows[&win].monitor != mon {
+                self.detach(win);
+                if let Some(w) = self.windows.get_mut(&win) {
+                    w.monitor = mon;
+                }
+                self.attach(win, None);
+            }
+        }
+        for m in &mut self.monitors {
+            m.stash_shown = false;
+        }
+        self.monitors[mon].stash_shown = true;
+        // Several stashed windows are stepped down and right so each title
+        // bar stays reachable.
+        for (i, win) in stashed.iter().enumerate() {
+            self.raise_centered(sys, *win, i as i32 * 32);
+        }
+        self.sync_cloaks(sys);
+        if let Some(front) = stashed.last().copied() {
+            self.focused = Some(front);
+            self.focused_monitor = mon;
+            sys.focus(front);
+        }
+        self.changed = true;
+        true
+    }
+
+    /// Put the stashed windows away again and return focus to the layer.
+    fn hide_stash(&mut self, sys: &mut dyn Sys, mon: usize) {
+        self.monitors[mon].stash_shown = false;
+        self.sync_cloaks(sys);
+        self.refocus(sys, mon);
+    }
+
+    /// Send a window (and the dialogs it owns) to the stash. It leaves the
+    /// tiling and goes out of sight; the view does not change.
+    fn stash_window(&mut self, sys: &mut dyn Sys, win: WinId) {
+        self.exit_fullscreen(sys, win);
+        let was_tiled = !self.windows[&win].floating;
+        if was_tiled {
+            self.float_window(win);
+        }
+        let mon = self.windows[&win].monitor;
+        let mut moving = vec![win];
+        moving.extend(self.windows.values().filter(|w| w.owner == win && w.floating).map(|w| w.win));
+        for m in &moving {
+            self.detach(*m);
+            if let Some(w) = self.windows.get_mut(m) {
+                w.layer = SCRATCH;
+                w.target = None;
+            }
+            self.attach(*m, None);
+        }
+        self.stash_seq += 1;
+        let seq = self.stash_seq;
+        if let Some(w) = self.windows.get_mut(&win) {
+            w.stash = Some((seq, was_tiled));
+        }
+        if self.monitors[mon].stash_shown {
+            // The stash is on screen: the window joins it in front.
+            let n = self.stashed().len() as i32;
+            self.raise_centered(sys, win, (n - 1) * 32);
+            self.apply(sys);
+            self.sync_cloaks(sys);
+        } else {
+            self.apply(sys);
+            self.sync_cloaks(sys);
+            if self.focused.is_some_and(|f| moving.contains(&f)) {
+                self.refocus(sys, mon);
+            }
+        }
+        self.changed = true;
+    }
+
+    /// Take a window out of the stash and put it on a layer of the focused
+    /// monitor (`layer` = None means the one showing): tiled if it was tiled
+    /// before it was stashed, otherwise still floating.
+    fn unstash_window(&mut self, sys: &mut dyn Sys, win: WinId, layer: Option<usize>, follow: bool) {
+        let Some((_, restore_tiled)) = self.windows.get_mut(&win).and_then(|w| w.stash.take()) else { return };
+        self.exit_fullscreen(sys, win);
+        let mon = self.focused_monitor;
+        let layer = layer.unwrap_or(self.monitors[mon].active);
+        let mut moving = vec![win];
+        moving.extend(self.windows.values().filter(|w| w.owner == win && w.floating && w.layer == SCRATCH).map(|w| w.win));
+        for m in &moving {
+            self.detach(*m);
+            if let Some(w) = self.windows.get_mut(m) {
+                w.monitor = mon;
+                w.layer = layer;
+                w.target = None;
+            }
+        }
+        if restore_tiled {
+            let was_raised = self.windows.get_mut(&win).is_some_and(|w| {
+                w.floating = false;
+                std::mem::take(&mut w.raised)
+            });
+            if was_raised {
+                sys.set_topmost(win, false);
+            }
+        }
+        for m in &moving {
+            self.attach(*m, None);
+        }
+        if restore_tiled {
+            self.monitors[mon].layers[layer].last_focused = Some(win);
+        }
+        if !self.windows.values().any(|w| w.stash.is_some()) {
+            for m in &mut self.monitors {
+                m.stash_shown = false;
+            }
+        }
+        if follow {
+            self.show_layer(sys, mon, layer);
+        }
+        self.apply(sys);
+        self.sync_cloaks(sys);
+        if self.layer_showing(mon, layer) {
+            self.focused = Some(win);
+            self.focused_monitor = mon;
+            sys.focus(win);
+        } else {
+            self.refocus(sys, mon);
         }
         self.changed = true;
     }
@@ -790,7 +972,7 @@ impl Wm {
             return;
         };
         let (mon, layer, floating) = (w.monitor, w.layer, w.floating);
-        if self.monitors[mon].active != layer {
+        if !self.layer_showing(mon, layer) {
             if sys.now_ms() < self.suppress_switch_until {
                 // Windows picked this window only because another one closed.
                 // Stay on the current layer.
@@ -798,10 +980,18 @@ impl Wm {
                 self.refocus(sys, stay);
                 return;
             }
-            // The user activated a window on a hidden layer (taskbar, Alt-Tab,
-            // Win+N): bring its layer up.
-            self.show_layer(sys, mon, layer);
+            // The user activated a hidden window (taskbar, Alt-Tab, Win+N).
+            if layer == SCRATCH {
+                // A stashed one: draw the stash over the current view.
+                let here = self.focused_monitor;
+                self.show_stash(sys, here);
+                sys.focus(win);
+            } else {
+                // Otherwise bring its layer up.
+                self.show_layer(sys, mon, layer);
+            }
         }
+        let mon = self.windows.get(&win).map_or(mon, |w| w.monitor);
         self.focused = Some(win);
         self.focused_monitor = mon;
         if !floating {
@@ -1040,24 +1230,33 @@ impl Wm {
             Command::MoveToWorkspace(layer) => {
                 self.router.clear_hint();
                 if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {
-                    self.move_window_to_layer(sys, win, layer, true);
+                    if self.windows[&win].stash.is_some() {
+                        // Out of the stash, onto that layer.
+                        self.unstash_window(sys, win, Some(layer), true);
+                    } else if self.windows[&win].layer != SCRATCH {
+                        self.move_window_to_layer(sys, win, layer, true);
+                    }
                 }
             }
             Command::ToggleScratch => {
                 self.router.clear_hint();
                 let mon = self.focused_monitor;
-                let m = &self.monitors[mon];
-                let target = if m.active == SCRATCH { m.previous } else { SCRATCH };
-                self.show_layer(sys, mon, target);
-                self.refocus(sys, mon);
+                if self.monitors[mon].stash_shown {
+                    self.hide_stash(sys, mon);
+                } else {
+                    self.show_stash(sys, mon);
+                }
             }
             Command::MoveToScratch => {
                 self.router.clear_hint();
                 if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {
-                    let (mon, layer) = (self.windows[&win].monitor, self.windows[&win].layer);
-                    // From the stash layer the same key sends the window back.
-                    let target = if layer == SCRATCH { self.monitors[mon].previous } else { SCRATCH };
-                    self.move_window_to_layer(sys, win, target, false);
+                    if self.windows[&win].stash.is_some() {
+                        // The same key brings a stashed window back to the
+                        // layer that is showing.
+                        self.unstash_window(sys, win, None, false);
+                    } else if self.windows[&win].layer != SCRATCH {
+                        self.stash_window(sys, win);
+                    }
                 }
             }
             Command::ToggleFullscreen => {
@@ -1122,6 +1321,9 @@ impl Wm {
                 let l = &self.monitors[mon].layers[self.monitors[mon].active];
                 let mut order = l.tree.windows();
                 order.extend(l.floating.iter().copied());
+                if self.monitors[mon].stash_shown {
+                    order.extend(self.monitors[mon].layers[SCRATCH].floating.iter().copied());
+                }
                 if !order.is_empty() {
                     let next = match self.focused.and_then(|f| order.iter().position(|w| *w == f)) {
                         Some(i) => order[(i as i32 + step).rem_euclid(order.len() as i32) as usize],
@@ -1155,6 +1357,14 @@ impl Wm {
                 let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) else {
                     return Outcome::Continue;
                 };
+                if let Some((seq, _)) = self.windows[&win].stash {
+                    // A stashed window: into the tiling of the layer showing.
+                    if let Some(w) = self.windows.get_mut(&win) {
+                        w.stash = Some((seq, true));
+                    }
+                    self.unstash_window(sys, win, None, false);
+                    return Outcome::Continue;
+                }
                 self.exit_fullscreen(sys, win);
                 if self.windows[&win].floating {
                     // Back into the tiling.
@@ -1173,7 +1383,7 @@ impl Wm {
                 } else {
                     // Out of the tiling: centred on its monitor, above the tiles.
                     self.float_window(win);
-                    self.raise_centered(sys, win);
+                    self.raise_centered(sys, win, 0);
                 }
                 self.apply(sys);
                 self.changed = true;

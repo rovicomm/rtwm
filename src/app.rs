@@ -487,7 +487,12 @@ impl App {
 }
 
 fn bar_clicked(layer: usize) {
-    push(Msg::Command(Command::FocusWorkspace(layer)));
+    // The last chip is the stash, which is toggled rather than switched to.
+    if layer == crate::keys::SCRATCH {
+        push(Msg::Command(Command::ToggleScratch));
+    } else {
+        push(Msg::Command(Command::FocusWorkspace(layer)));
+    }
 }
 
 fn bar_tick() {
@@ -733,9 +738,9 @@ pub fn send_command(text: &str) -> Result<(), String> {
 
 /// Open a plain test window (used to try winmgr out without touching real
 /// apps). `dialog` adds an owned, fixed-size prompt on top of it.
-pub fn test_window(title: &str, x: i32, y: i32, dialog: bool) {
+pub fn test_window(title: &str, x: i32, y: i32, dialog: bool, activate: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        ShowWindow, CW_USEDEFAULT, SW_SHOWNOACTIVATE, WS_CAPTION, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
+        ShowWindow, CW_USEDEFAULT, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WS_CAPTION, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
         WS_VISIBLE,
     };
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -774,7 +779,8 @@ pub fn test_window(title: &str, x: i32, y: i32, dialog: bool) {
         ) else {
             return;
         };
-        let _ = ShowWindow(main, SW_SHOWNOACTIVATE);
+        // Real apps take focus when they open; `activate` imitates that.
+        let _ = ShowWindow(main, if activate { SW_SHOWNORMAL } else { SW_SHOWNOACTIVATE });
         if dialog {
             let dtitle: Vec<u16> = format!("{title} prompt").encode_utf16().chain(std::iter::once(0)).collect();
             let _ = CreateWindowExW(
