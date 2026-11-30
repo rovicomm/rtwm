@@ -1,0 +1,73 @@
+# winmgr configuration.
+# Reload with alt+shift+r. A file with errors is rejected and the previous
+# settings stay in effect.
+
+[general]
+inner_gap = 8          # pixels between tiled windows
+outer_gap = 8          # pixels between tiled windows and the screen edge
+top_gap = 30           # extra space kept free under the bar (bar's monitor only)
+hide_method = "cloak"  # "cloak" keeps hidden-layer windows in the taskbar; "hide" removes them
+
+[floating]
+# Only real, resizable main windows are tiled. Dialogs, popups, installers and
+# save/close prompts always float: they are never moved or resized.
+settle_ms = 400            # leave a new window alone this long before tiling it
+min_tile_width = 500       # windows that open smaller than this float
+min_tile_height = 350
+on_self_move = "float"     # app keeps moving itself after tiling: "float" or "retile"
+extra_float_classes = []   # window classes that should always float
+extra_float_exes = []      # exe names that should always float, e.g. ["calc.exe"]
+extra_ignore_classes = []  # window classes winmgr should not track at all
+
+[bar]
+enabled = true
+height = 24
+y_offset = 3
+font = "Segoe UI"
+font_size = 13.0
+time_format = "%a %d %b  %H:%M"   # strftime
+background = "#1e1e2eee"
+foreground = "#cdd6f4"
+active = "#89b4fa"      # the layer currently shown
+occupied = "#a6adc8"    # layers that contain windows
+empty = "#585b70"
+
+[pinned]
+# The app pinned at taskbar position N opens on layer N of the primary monitor.
+enabled = true
+hint_timeout_ms = 5000   # how long after Win+N a new window is sent to layer N
+route = "first_window"   # "first_window": only an app's first window; "all_windows": every window
+follow = true            # switch the primary monitor to that layer
+
+# Force an app to a layer regardless of taskbar position (digit 1..9, 0):
+# [pinned.overrides]
+# "msedge.exe" = 1
+
+# Window rules. `class` and `exe` are case-insensitive, `*` is a wildcard.
+# action = "ignore" | "float" | "tile"; layer = 1..9 or 0.
+# [[rules]]
+# exe = "Taskmgr.exe"
+# action = "float"
+#
+# [[rules]]
+# exe = "Spotify.exe"
+# layer = 9
+
+# Key bindings are merged over the defaults below. Set a chord to "none" to
+# remove it. Win+number is never captured; Windows keeps handling it.
+#
+#   alt+1..9,0            focus_workspace N
+#   alt+shift+1..9,0      move_to_workspace N   (moves the window and follows it)
+#   alt+v                 toggle_direction      (split side by side / stacked)
+#   alt+h/j/k/l, arrows   focus left/down/up/right
+#   alt+shift+h/j/k/l     move left/down/up/right
+#   alt+shift+space       toggle_floating
+#   alt+shift+q           close
+#   alt+comma / period    focus_monitor prev / next
+#   alt+shift+comma/period  move_to_monitor prev / next
+#   alt+ctrl+h/l/j/k      resize narrower / wider / taller / shorter
+#   alt+shift+b           balance   (reset all splits to 50/50)
+#   alt+shift+t           retile    (re-adopt every window)
+#   alt+shift+r           reload
+#   alt+shift+e           exit      (restores all windows)
+[keybindings]

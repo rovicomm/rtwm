@@ -1,0 +1,1023 @@
+//! Window-manager state machine: monitors, layers, tiling, focus, routing.
+//!
+//! All operating-system access goes through the `Sys` trait, so this module is
+//! pure logic and is unit-tested against a fake desktop (see `wm_tests.rs`).
+
+use std::collections::HashMap;
+
+use crate::classify::{classify, exe_name, Policy, WindowInfo};
+use crate::config::{Config, RuleAction};
+use crate::geometry::{Direction, Rect, Side};
+use crate::keys::{Command, LAYERS};
+use crate::pinned::PinnedRouter;
+use crate::tree::{Tree, WinId};
+
+/// How long after a window closes an OS-chosen activation of a window on a
+/// hidden layer is treated as a fallback (and undone) rather than a request.
+const SUPPRESS_SWITCH_MS: u64 = 400;
+/// Delay before re-applying a tile to an app that moved itself.
+const REFIX_DELAY_MS: u64 = 100;
+/// An app that moves itself again within this window after a fix is left alone.
+const REFIX_WINDOW_MS: u64 = 1500;
+/// Pixel tolerance when comparing where a window is with where it should be.
+const TOLERANCE: i32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorInfo {
+    /// Stable device name such as `\\.\DISPLAY3`.
+    pub device: String,
+    pub rect: Rect,
+    pub work: Rect,
+    pub primary: bool,
+    pub dpi: u32,
+}
+
+/// Everything winmgr needs from the operating system.
+pub trait Sys {
+    fn now_ms(&self) -> u64;
+    /// Properties of a window, or `None` if it no longer exists.
+    fn info(&self, win: WinId) -> Option<WindowInfo>;
+    /// The visible frame of a window (without invisible resize borders).
+    fn frame_rect(&self, win: WinId) -> Option<Rect>;
+    fn is_minimized(&self, win: WinId) -> bool;
+    fn is_maximized(&self, win: WinId) -> bool;
+    /// The foreground window, 0 if none.
+    fn foreground(&self) -> WinId;
+    fn monitors(&self) -> Vec<MonitorInfo>;
+    /// All top-level windows, topmost first.
+    fn top_level_windows(&self) -> Vec<WinId>;
+    /// Record the window's current placement so `restore` can put it back.
+    fn remember(&mut self, win: WinId);
+    /// Move the window so its visible frame is exactly `rect`.
+    fn set_rect(&mut self, win: WinId, rect: Rect);
+    /// Hide (`true`) or show a window without the app noticing.
+    fn cloak(&mut self, win: WinId, on: bool);
+    fn focus(&mut self, win: WinId);
+    /// Give focus to the desktop so no hidden window keeps keyboard input.
+    fn focus_desktop(&mut self);
+    fn close(&mut self, win: WinId);
+    /// Put the window back where `remember` found it.
+    fn restore(&mut self, win: WinId);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    Shown(WinId),
+    Hidden(WinId),
+    Destroyed(WinId),
+    Foreground(WinId),
+    MinimizeStart(WinId),
+    MinimizeEnd(WinId),
+    MoveSizeStart(WinId),
+    MoveSizeEnd(WinId),
+    LocationChanged(WinId),
+    /// The user pressed Win+digit; the payload is the layer index.
+    WinDigit(usize),
+    DisplayChanged,
+    /// A timer fired; process anything that is due.
+    Tick,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Continue,
+    Reload,
+    Exit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerState {
+    Empty,
+    Occupied,
+    Active,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Layer {
+    pub tree: Tree,
+    pub floating: Vec<WinId>,
+    /// Last focused tiled window; new windows split it.
+    pub last_focused: Option<WinId>,
+    /// Direction forced for the next insert; `None` picks by aspect ratio.
+    pub next_dir: Option<Direction>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Monitor {
+    pub info: MonitorInfo,
+    pub layers: Vec<Layer>,
+    pub active: usize,
+}
+
+impl Monitor {
+    fn new(info: MonitorInfo) -> Self {
+        Self { info, layers: vec![Layer::default(); LAYERS], active: 0 }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Managed {
+    pub win: WinId,
+    pub class: String,
+    pub exe: String,
+    pub owner: WinId,
+    pub monitor: usize,
+    pub layer: usize,
+    pub floating: bool,
+    pub minimized: bool,
+    pub cloaked: bool,
+    /// The tile we last asked for.
+    pub target: Option<Rect>,
+    /// Where the window actually ended up after we asked (apps with a minimum
+    /// size may refuse the exact tile; that is accepted, not fought).
+    pub accepted: Option<Rect>,
+    /// Maximized or fullscreen by the user or the app; left alone until undone.
+    pub zoomed: bool,
+    fixes: u8,
+    last_fix: u64,
+}
+
+pub struct Wm {
+    pub cfg: Config,
+    policy: Policy,
+    pub monitors: Vec<Monitor>,
+    pub windows: HashMap<WinId, Managed>,
+    pub focused_monitor: usize,
+    pub focused: Option<WinId>,
+    /// New windows waiting out the settle delay: window -> time it is due.
+    pending: HashMap<WinId, u64>,
+    /// Windows to re-tile after they moved themselves: window -> due time.
+    refix: HashMap<WinId, u64>,
+    pub router: PinnedRouter,
+    suppress_switch_until: u64,
+    dragging: Option<WinId>,
+    /// Debug aid: only manage windows of this exe name.
+    pub only_exe: Option<String>,
+    /// Set whenever something the bar displays may have changed.
+    pub changed: bool,
+}
+
+fn near(a: Rect, b: Rect) -> bool {
+    (a.x - b.x).abs() <= TOLERANCE
+        && (a.y - b.y).abs() <= TOLERANCE
+        && (a.w - b.w).abs() <= TOLERANCE
+        && (a.h - b.h).abs() <= TOLERANCE
+}
+
+impl Wm {
+    pub fn new(cfg: Config, sys: &mut dyn Sys) -> Self {
+        let mut router = PinnedRouter::new(
+            cfg.pinned.enabled,
+            cfg.pinned.hint_timeout_ms,
+            cfg.route_mode().unwrap_or(crate::pinned::RouteMode::FirstWindow),
+        );
+        router.set_overrides(cfg.pinned_overrides());
+        let mut monitors: Vec<Monitor> = sys.monitors().into_iter().map(Monitor::new).collect();
+        if monitors.is_empty() {
+            // Headless or mid-reconfiguration: keep a placeholder so indexes stay valid.
+            monitors.push(Monitor::new(MonitorInfo {
+                device: "none".into(),
+                rect: Rect::new(0, 0, 1920, 1080),
+                work: Rect::new(0, 0, 1920, 1080),
+                primary: true,
+                dpi: 96,
+            }));
+        }
+        let focused_monitor = monitors.iter().position(|m| m.info.primary).unwrap_or(0);
+        Self {
+            policy: cfg.policy(),
+            cfg,
+            monitors,
+            windows: HashMap::new(),
+            focused_monitor,
+            focused: None,
+            pending: HashMap::new(),
+            refix: HashMap::new(),
+            router,
+            suppress_switch_until: 0,
+            dragging: None,
+            only_exe: None,
+            changed: true,
+        }
+    }
+
+    // ----------------------------------------------------------------- queries
+
+    pub fn primary(&self) -> usize {
+        self.monitors.iter().position(|m| m.info.primary).unwrap_or(0)
+    }
+
+    /// Monitor containing the point, else the nearest one.
+    pub fn monitor_at(&self, (x, y): (i32, i32)) -> usize {
+        if let Some(i) = self.monitors.iter().position(|m| m.info.rect.contains(x, y)) {
+            return i;
+        }
+        self.monitors
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, m)| {
+                let (cx, cy) = m.info.rect.center();
+                let (dx, dy) = ((cx - x) as i64, (cy - y) as i64);
+                dx * dx + dy * dy
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(0)
+    }
+
+    /// The area tiles may occupy on a monitor.
+    pub fn tiling_area(&self, mon: usize) -> Rect {
+        let m = &self.monitors[mon];
+        let mut area = m.info.work.shrink(self.cfg.general.outer_gap.max(0));
+        if self.cfg.bar.enabled && m.info.primary {
+            area = area.shrink_ltrb(0, self.cfg.general.top_gap.max(0), 0, 0);
+        }
+        area
+    }
+
+    pub fn layer_states(&self, mon: usize) -> [LayerState; LAYERS] {
+        let mut out = [LayerState::Empty; LAYERS];
+        for w in self.windows.values().filter(|w| w.monitor == mon) {
+            out[w.layer] = LayerState::Occupied;
+        }
+        if let Some(m) = self.monitors.get(mon) {
+            out[m.active] = LayerState::Active;
+        }
+        out
+    }
+
+    /// Earliest time `Event::Tick` needs to run, if anything is waiting.
+    pub fn next_deadline(&self) -> Option<u64> {
+        self.pending.values().chain(self.refix.values()).copied().min()
+    }
+
+    pub fn is_tiled(&self, win: WinId) -> bool {
+        self.windows.get(&win).is_some_and(|w| !w.floating && !w.minimized)
+    }
+
+    // ------------------------------------------------------------------ layout
+
+    fn invalidate(&mut self) {
+        for w in self.windows.values_mut() {
+            w.target = None;
+        }
+    }
+
+    /// Move every tiled window on a visible layer to its tile, touching only
+    /// windows whose tile changed.
+    pub fn apply(&mut self, sys: &mut dyn Sys) {
+        let gap = self.cfg.general.inner_gap.max(0);
+        for mi in 0..self.monitors.len() {
+            let area = self.tiling_area(mi);
+            let active = self.monitors[mi].active;
+            let layout = self.monitors[mi].layers[active].tree.layout(area, gap);
+            for (win, rect) in layout {
+                let Some(w) = self.windows.get_mut(&win) else { continue };
+                if w.target == Some(rect) {
+                    continue;
+                }
+                sys.set_rect(win, rect);
+                w.target = Some(rect);
+                w.accepted = sys.frame_rect(win).or(Some(rect));
+                w.zoomed = false;
+            }
+        }
+    }
+
+    fn insert_tiled(&mut self, win: WinId, mon: usize, layer: usize, target: Option<WinId>) {
+        let area = self.tiling_area(mon);
+        let gap = self.cfg.general.inner_gap.max(0);
+        let l = &mut self.monitors[mon].layers[layer];
+        let target = target
+            .or(l.last_focused)
+            .filter(|t| l.tree.contains(*t))
+            .or_else(|| l.tree.windows().last().copied());
+        let dir = l.next_dir.unwrap_or_else(|| {
+            // Split the longer side of the window being halved.
+            let r = target.and_then(|t| l.tree.rect_of(t, area, gap)).unwrap_or(area);
+            if r.w >= r.h {
+                Direction::Horizontal
+            } else {
+                Direction::Vertical
+            }
+        });
+        l.tree.insert(win, target, dir);
+    }
+
+    /// Take a window out of its layer's tree or floating list.
+    fn detach(&mut self, win: WinId) {
+        let Some(w) = self.windows.get(&win) else { return };
+        let l = &mut self.monitors[w.monitor].layers[w.layer];
+        l.tree.remove(win);
+        l.floating.retain(|f| *f != win);
+        if l.last_focused == Some(win) {
+            l.last_focused = l.tree.windows().last().copied();
+        }
+    }
+
+    /// Put a window into the layer recorded on it.
+    fn attach(&mut self, win: WinId, target: Option<WinId>) {
+        let Some(w) = self.windows.get(&win) else { return };
+        let (mon, layer, floating, minimized) = (w.monitor, w.layer, w.floating, w.minimized);
+        if floating {
+            self.monitors[mon].layers[layer].floating.push(win);
+        } else if !minimized {
+            self.insert_tiled(win, mon, layer, target);
+        }
+    }
+
+    fn set_cloak(&mut self, sys: &mut dyn Sys, win: WinId, on: bool) {
+        if let Some(w) = self.windows.get_mut(&win) {
+            if w.cloaked != on {
+                w.cloaked = on;
+                sys.cloak(win, on);
+            }
+        }
+    }
+
+    /// Make every window's visibility match its layer.
+    fn sync_cloaks(&mut self, sys: &mut dyn Sys) {
+        let wanted: Vec<(WinId, bool)> = self
+            .windows
+            .values()
+            .map(|w| (w.win, self.monitors[w.monitor].active != w.layer))
+            .collect();
+        // Show first, then hide, so the screen is never blank in between.
+        for (win, hide) in wanted.iter().filter(|(_, h)| !h) {
+            self.set_cloak(sys, *win, *hide);
+        }
+        for (win, hide) in wanted.iter().filter(|(_, h)| *h) {
+            self.set_cloak(sys, *win, *hide);
+        }
+    }
+
+    /// Show `layer` on monitor `mon`.
+    fn show_layer(&mut self, sys: &mut dyn Sys, mon: usize, layer: usize) {
+        if self.monitors[mon].active == layer {
+            return;
+        }
+        self.monitors[mon].active = layer;
+        self.apply(sys); // position while still hidden
+        self.sync_cloaks(sys);
+        self.changed = true;
+    }
+
+    /// Focus the most sensible window on a monitor's visible layer.
+    fn refocus(&mut self, sys: &mut dyn Sys, mon: usize) {
+        self.focused_monitor = mon;
+        let l = &self.monitors[mon].layers[self.monitors[mon].active];
+        let candidate = l
+            .last_focused
+            .filter(|w| l.tree.contains(*w))
+            .or_else(|| l.tree.windows().first().copied())
+            .or_else(|| l.floating.last().copied());
+        match candidate {
+            Some(win) => {
+                self.focused = Some(win);
+                sys.focus(win);
+            }
+            None => {
+                self.focused = None;
+                sys.focus_desktop();
+            }
+        }
+        self.changed = true;
+    }
+
+    // ---------------------------------------------------------------- managing
+
+    /// Adopt every existing window (startup and `retile`).
+    pub fn adopt_all(&mut self, sys: &mut dyn Sys) {
+        let fg = sys.foreground();
+        for win in sys.top_level_windows() {
+            self.try_manage(sys, win, true);
+        }
+        if let Some(w) = self.windows.get(&fg) {
+            self.focused = Some(fg);
+            self.focused_monitor = w.monitor;
+            if !w.floating {
+                let (m, l) = (w.monitor, w.layer);
+                self.monitors[m].layers[l].last_focused = Some(fg);
+            }
+        }
+        self.apply(sys);
+    }
+
+    fn try_manage(&mut self, sys: &mut dyn Sys, win: WinId, adopting: bool) -> bool {
+        if self.windows.contains_key(&win) {
+            return false;
+        }
+        let Some(info) = sys.info(win) else { return false };
+        if let Some(only) = &self.only_exe {
+            if exe_name(&info.exe) != *only {
+                return false;
+            }
+        }
+        let verdict = classify(&info, &self.policy);
+        if verdict.is_ignore() {
+            return false;
+        }
+        let rule = self.cfg.match_rules(&info.class, &info.exe);
+        let floating = match rule.action {
+            Some(RuleAction::Ignore) => return false,
+            Some(RuleAction::Float) => true,
+            Some(RuleAction::Tile) => false,
+            None => verdict.is_float(),
+        };
+        let now = sys.now_ms();
+        let minimized = sys.is_minimized(win);
+        let frame = sys.frame_rect(win).unwrap_or(info.rect);
+        let here = self.monitor_at(frame.center());
+        let primary = self.primary();
+
+        // Where does it go?
+        let (mut mon, mut layer, mut follow) = (here, self.monitors[here].active, false);
+        if floating {
+            // Dialogs live with their owner; other floats stay where they opened.
+            if let Some(o) = self.windows.get(&info.owner) {
+                mon = o.monitor;
+                layer = o.layer;
+            } else if let Some(l) = rule.layer {
+                layer = l;
+            }
+        } else if !adopting {
+            mon = self.focused_monitor;
+            layer = self.monitors[mon].active;
+            let name = exe_name(&info.exe);
+            let has_other = !name.is_empty()
+                && self.windows.values().any(|w| !w.floating && exe_name(&w.exe) == name);
+            if let Some(l) = rule.layer {
+                mon = primary;
+                layer = l;
+                follow = true;
+            } else if let Some((l, _)) = self.router.route(&info.exe, has_other, now) {
+                mon = primary;
+                layer = l;
+                follow = self.cfg.pinned.follow;
+            }
+        }
+
+        sys.remember(win);
+        self.windows.insert(
+            win,
+            Managed {
+                win,
+                class: info.class.clone(),
+                exe: info.exe.clone(),
+                owner: info.owner,
+                monitor: mon,
+                layer,
+                floating,
+                minimized,
+                cloaked: false,
+                target: None,
+                accepted: None,
+                zoomed: false,
+                fixes: 0,
+                last_fix: 0,
+            },
+        );
+        self.attach(win, None);
+        if !floating && !minimized && !adopting {
+            self.monitors[mon].layers[layer].last_focused = Some(win);
+        }
+
+        if self.monitors[mon].active != layer {
+            // The window belongs to a layer that is not showing. Follow it when
+            // asked to, or when it already has the user's focus; otherwise hide it.
+            if follow || sys.foreground() == win {
+                self.show_layer(sys, mon, layer);
+                self.focused_monitor = mon;
+            } else {
+                self.set_cloak(sys, win, true);
+            }
+        }
+        if sys.foreground() == win {
+            self.focused = Some(win);
+            self.focused_monitor = mon;
+        }
+        self.changed = true;
+        true
+    }
+
+    fn unmanage(&mut self, sys: &mut dyn Sys, win: WinId) {
+        self.pending.remove(&win);
+        self.refix.remove(&win);
+        if self.dragging == Some(win) {
+            self.dragging = None;
+        }
+        if !self.windows.contains_key(&win) {
+            return;
+        }
+        self.detach(win);
+        let w = self.windows.remove(&win).expect("checked above");
+        let now = sys.now_ms();
+        // Windows will now activate the next window in z-order, which may sit on
+        // a hidden layer. Treat such an activation as a fallback for a moment.
+        self.suppress_switch_until = now + SUPPRESS_SWITCH_MS;
+        if self.focused == Some(win) {
+            self.focused = None;
+            let visible = self.monitors[w.monitor].active == w.layer;
+            if visible && !w.floating {
+                self.refocus(sys, w.monitor);
+            }
+        }
+        self.apply(sys);
+        self.changed = true;
+    }
+
+    /// Stop tiling a window but keep tracking it on its layer.
+    fn float_window(&mut self, win: WinId) {
+        self.detach(win);
+        if let Some(w) = self.windows.get_mut(&win) {
+            w.floating = true;
+            w.target = None;
+            w.accepted = None;
+        }
+        self.attach(win, None);
+        self.changed = true;
+    }
+
+    // ------------------------------------------------------------------ events
+
+    pub fn handle_event(&mut self, sys: &mut dyn Sys, ev: Event) {
+        match ev {
+            Event::Shown(win) => {
+                if !self.windows.contains_key(&win) && !self.pending.contains_key(&win) {
+                    // Leave the window alone for a moment so the app can place
+                    // itself and finish setting its styles.
+                    self.pending.insert(win, sys.now_ms() + self.cfg.floating.settle_ms as u64);
+                }
+            }
+            Event::Hidden(win) => {
+                // Hiding done by winmgr itself must not drop the window.
+                if self.windows.get(&win).is_some_and(|w| w.cloaked) {
+                    return;
+                }
+                self.unmanage(sys, win);
+            }
+            Event::Destroyed(win) => self.unmanage(sys, win),
+            Event::Foreground(win) => self.on_foreground(sys, win),
+            Event::MinimizeStart(win) => {
+                if self.is_tiled(win) {
+                    self.detach(win);
+                    if let Some(w) = self.windows.get_mut(&win) {
+                        w.minimized = true;
+                        w.target = None;
+                    }
+                    self.apply(sys);
+                    self.changed = true;
+                }
+            }
+            Event::MinimizeEnd(win) => {
+                if self.windows.get(&win).is_some_and(|w| w.minimized) {
+                    if let Some(w) = self.windows.get_mut(&win) {
+                        w.minimized = false;
+                    }
+                    self.attach(win, None);
+                    self.apply(sys);
+                    self.changed = true;
+                }
+            }
+            Event::MoveSizeStart(win) => self.dragging = Some(win),
+            Event::MoveSizeEnd(win) => self.on_move_size_end(sys, win),
+            Event::LocationChanged(win) => self.on_location_changed(sys, win),
+            Event::WinDigit(layer) => self.router.note_win_digit(layer, sys.now_ms()),
+            Event::DisplayChanged => self.on_display_changed(sys),
+            Event::Tick => self.on_tick(sys),
+        }
+    }
+
+    fn on_tick(&mut self, sys: &mut dyn Sys) {
+        let now = sys.now_ms();
+        let due: Vec<WinId> = self.pending.iter().filter(|(_, t)| **t <= now).map(|(w, _)| *w).collect();
+        let mut managed_any = false;
+        for win in due {
+            self.pending.remove(&win);
+            managed_any |= self.try_manage(sys, win, false);
+        }
+        let fix: Vec<WinId> = self.refix.iter().filter(|(_, t)| **t <= now).map(|(w, _)| *w).collect();
+        for win in &fix {
+            self.refix.remove(win);
+            if let Some(w) = self.windows.get_mut(win) {
+                w.target = None;
+            }
+        }
+        if managed_any || !fix.is_empty() {
+            self.apply(sys);
+        }
+    }
+
+    fn on_foreground(&mut self, sys: &mut dyn Sys, win: WinId) {
+        // Events are queued; ignore ones that are already out of date.
+        if sys.foreground() != win {
+            return;
+        }
+        let Some(w) = self.windows.get(&win) else {
+            self.focused = None;
+            return;
+        };
+        let (mon, layer, floating) = (w.monitor, w.layer, w.floating);
+        if self.monitors[mon].active != layer {
+            if sys.now_ms() < self.suppress_switch_until {
+                // Windows picked this window only because another one closed.
+                // Stay on the current layer.
+                let stay = self.focused_monitor;
+                self.refocus(sys, stay);
+                return;
+            }
+            // The user activated a window on a hidden layer (taskbar, Alt-Tab,
+            // Win+N): bring its layer up.
+            self.show_layer(sys, mon, layer);
+        }
+        self.focused = Some(win);
+        self.focused_monitor = mon;
+        if !floating {
+            self.monitors[mon].layers[layer].last_focused = Some(win);
+        }
+        self.router.clear_hint();
+        self.changed = true;
+    }
+
+    fn on_location_changed(&mut self, sys: &mut dyn Sys, win: WinId) {
+        if self.dragging == Some(win) {
+            return;
+        }
+        let Some(w) = self.windows.get(&win) else { return };
+        if w.floating || w.minimized || w.cloaked || w.target.is_none() {
+            return;
+        }
+        if self.monitors[w.monitor].active != w.layer || sys.is_minimized(win) {
+            return;
+        }
+        let Some(frame) = sys.frame_rect(win) else { return };
+        let mon_rect = self.monitors[self.monitor_at(frame.center())].info.rect;
+        let fullscreen = frame.w >= mon_rect.w && frame.h >= mon_rect.h;
+        let now = sys.now_ms();
+        let on_self_move_float = self.cfg.floating.on_self_move == "float";
+        let w = self.windows.get_mut(&win).expect("checked above");
+        if sys.is_maximized(win) || fullscreen {
+            // Maximize and fullscreen are the user's call; leave them be.
+            w.zoomed = true;
+            return;
+        }
+        if w.zoomed {
+            // Back from maximize/fullscreen: return to the tile.
+            w.zoomed = false;
+            w.target = None;
+            self.apply(sys);
+            return;
+        }
+        if w.accepted.is_some_and(|a| near(a, frame)) {
+            return;
+        }
+        // The app moved or resized itself.
+        if w.fixes >= 1 && now.saturating_sub(w.last_fix) < REFIX_WINDOW_MS {
+            // It did so again right after being put back: stop fighting.
+            if on_self_move_float {
+                self.float_window(win);
+                self.apply(sys);
+            } else {
+                w.accepted = Some(frame);
+            }
+        } else {
+            w.fixes = 1;
+            w.last_fix = now;
+            self.refix.insert(win, now + REFIX_DELAY_MS);
+        }
+    }
+
+    /// The user finished dragging or resizing a window with the mouse.
+    fn on_move_size_end(&mut self, sys: &mut dyn Sys, win: WinId) {
+        self.dragging = None;
+        if !self.is_tiled(win) {
+            return;
+        }
+        let Some(frame) = sys.frame_rect(win) else { return };
+        let (mon, layer, accepted) = {
+            let w = &self.windows[&win];
+            (w.monitor, w.layer, w.accepted.unwrap_or(frame))
+        };
+        let (dw, dh) = (frame.w - accepted.w, frame.h - accepted.h);
+        if dw.abs() > 4 || dh.abs() > 4 {
+            // Resized by an edge: move the matching split instead of floating.
+            let area = self.tiling_area(mon);
+            let tree = &mut self.monitors[mon].layers[layer].tree;
+            if dw.abs() > 4 && area.w > 0 {
+                tree.resize(win, Direction::Horizontal, dw as f32 / area.w as f32);
+            }
+            if dh.abs() > 4 && area.h > 0 {
+                tree.resize(win, Direction::Vertical, dh as f32 / area.h as f32);
+            }
+        } else {
+            // Moved: drop it onto whatever tile is under its centre.
+            let center = frame.center();
+            let tmon = self.monitor_at(center);
+            let tlayer = self.monitors[tmon].active;
+            let area = self.tiling_area(tmon);
+            let gap = self.cfg.general.inner_gap.max(0);
+            let under = self.monitors[tmon].layers[tlayer]
+                .tree
+                .layout(area, gap)
+                .into_iter()
+                .find(|(w, r)| *w != win && r.contains(center.0, center.1))
+                .map(|(w, _)| w);
+            if tmon == mon && tlayer == layer {
+                if let Some(other) = under {
+                    self.monitors[mon].layers[layer].tree.swap(win, other);
+                }
+            } else {
+                self.detach(win);
+                if let Some(w) = self.windows.get_mut(&win) {
+                    w.monitor = tmon;
+                    w.layer = tlayer;
+                }
+                self.attach(win, under);
+                self.monitors[tmon].layers[tlayer].last_focused = Some(win);
+                self.focused_monitor = tmon;
+            }
+        }
+        if let Some(w) = self.windows.get_mut(&win) {
+            w.target = None; // it is not where its tile is, so always re-place it
+        }
+        self.apply(sys);
+        self.changed = true;
+    }
+
+    fn on_display_changed(&mut self, sys: &mut dyn Sys) {
+        let infos = sys.monitors();
+        if infos.is_empty() {
+            return;
+        }
+        let mut old: Vec<Option<Monitor>> = std::mem::take(&mut self.monitors).into_iter().map(Some).collect();
+        let mut index_map: HashMap<usize, usize> = HashMap::new();
+        let mut new: Vec<Monitor> = Vec::with_capacity(infos.len());
+        for info in infos {
+            let found = old.iter().position(|m| m.as_ref().is_some_and(|m| m.info.device == info.device));
+            match found {
+                Some(i) => {
+                    let mut m = old[i].take().expect("position found Some");
+                    m.info = info;
+                    index_map.insert(i, new.len());
+                    new.push(m);
+                }
+                None => new.push(Monitor::new(info)),
+            }
+        }
+        self.monitors = new;
+        let primary = self.primary();
+        // Windows from monitors that went away move to the primary, same layer.
+        let orphans: Vec<WinId> = self
+            .windows
+            .values()
+            .filter(|w| !index_map.contains_key(&w.monitor))
+            .map(|w| w.win)
+            .collect();
+        for w in self.windows.values_mut() {
+            w.monitor = index_map.get(&w.monitor).copied().unwrap_or(primary);
+        }
+        for win in orphans {
+            self.attach(win, None);
+        }
+        self.focused_monitor = self.focused.and_then(|f| self.windows.get(&f)).map(|w| w.monitor).unwrap_or(primary);
+        self.invalidate();
+        self.apply(sys);
+        self.sync_cloaks(sys);
+        self.changed = true;
+    }
+
+    // ---------------------------------------------------------------- commands
+
+    /// Monitor indexes ordered left to right, then top to bottom.
+    fn monitor_order(&self) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..self.monitors.len()).collect();
+        idx.sort_by_key(|i| (self.monitors[*i].info.rect.x, self.monitors[*i].info.rect.y));
+        idx
+    }
+
+    fn monitor_step(&self, from: usize, step: i32) -> usize {
+        let order = self.monitor_order();
+        let pos = order.iter().position(|i| *i == from).unwrap_or(0) as i32;
+        order[(pos + step).rem_euclid(order.len() as i32) as usize]
+    }
+
+    /// The monitor lying on `side` of monitor `from`, if any.
+    fn monitor_on_side(&self, from: usize, side: Side) -> Option<usize> {
+        let a = self.monitors[from].info.rect;
+        self.monitors
+            .iter()
+            .enumerate()
+            .filter(|(i, m)| {
+                let b = m.info.rect;
+                *i != from
+                    && match side {
+                        Side::Left => b.right() <= a.x && a.overlap_y(&b) > 0,
+                        Side::Right => b.x >= a.right() && a.overlap_y(&b) > 0,
+                        Side::Up => b.bottom() <= a.y && a.overlap_x(&b) > 0,
+                        Side::Down => b.y >= a.bottom() && a.overlap_x(&b) > 0,
+                    }
+            })
+            .min_by_key(|(_, m)| {
+                let b = m.info.rect;
+                match side {
+                    Side::Left => a.x - b.right(),
+                    Side::Right => b.x - a.right(),
+                    Side::Up => a.y - b.bottom(),
+                    Side::Down => b.y - a.bottom(),
+                }
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// Move a tiled window to another monitor's visible layer.
+    fn send_to_monitor(&mut self, sys: &mut dyn Sys, win: WinId, target: usize) {
+        if !self.is_tiled(win) || self.windows[&win].monitor == target {
+            return;
+        }
+        self.detach(win);
+        let layer = self.monitors[target].active;
+        if let Some(w) = self.windows.get_mut(&win) {
+            w.monitor = target;
+            w.layer = layer;
+            w.target = None;
+        }
+        self.attach(win, None);
+        self.monitors[target].layers[layer].last_focused = Some(win);
+        self.apply(sys);
+        self.focused = Some(win);
+        self.focused_monitor = target;
+        sys.focus(win);
+        self.changed = true;
+    }
+
+    pub fn handle_command(&mut self, sys: &mut dyn Sys, cmd: Command) -> Outcome {
+        match cmd {
+            Command::Reload => return Outcome::Reload,
+            Command::Exit => return Outcome::Exit,
+            Command::FocusWorkspace(layer) => {
+                self.router.clear_hint();
+                let mon = self.focused_monitor;
+                self.show_layer(sys, mon, layer);
+                self.refocus(sys, mon);
+            }
+            Command::MoveToWorkspace(layer) => {
+                self.router.clear_hint();
+                let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) else {
+                    return Outcome::Continue;
+                };
+                let (mon, from) = (self.windows[&win].monitor, self.windows[&win].layer);
+                if from != layer {
+                    // Dialogs owned by the window travel with it.
+                    let mut moving = vec![win];
+                    moving.extend(self.windows.values().filter(|w| w.owner == win && w.floating).map(|w| w.win));
+                    for m in &moving {
+                        self.detach(*m);
+                        if let Some(w) = self.windows.get_mut(m) {
+                            w.layer = layer;
+                            w.target = None;
+                        }
+                        self.attach(*m, None);
+                    }
+                    if !self.windows[&win].floating {
+                        self.monitors[mon].layers[layer].last_focused = Some(win);
+                    }
+                    self.show_layer(sys, mon, layer);
+                    self.apply(sys);
+                    self.sync_cloaks(sys);
+                    self.focused = Some(win);
+                    self.focused_monitor = mon;
+                    sys.focus(win);
+                    self.changed = true;
+                }
+            }
+            Command::ToggleDirection => {
+                let mon = self.focused_monitor;
+                let active = self.monitors[mon].active;
+                let flipped = self
+                    .focused
+                    .filter(|w| self.is_tiled(*w))
+                    .is_some_and(|w| self.monitors[mon].layers[active].tree.flip_parent(w));
+                if flipped {
+                    self.apply(sys);
+                } else {
+                    // Nothing to flip yet: choose how the next window will split.
+                    let l = &mut self.monitors[mon].layers[active];
+                    l.next_dir = Some(match l.next_dir {
+                        Some(d) => d.flipped(),
+                        None => Direction::Vertical,
+                    });
+                }
+            }
+            Command::Focus(side) => {
+                let mon = self.focused_monitor;
+                let active = self.monitors[mon].active;
+                let area = self.tiling_area(mon);
+                let gap = self.cfg.general.inner_gap.max(0);
+                let neighbor = self
+                    .focused
+                    .filter(|w| self.is_tiled(*w))
+                    .and_then(|w| self.monitors[mon].layers[active].tree.neighbor(w, side, area, gap));
+                if let Some(n) = neighbor {
+                    self.focused = Some(n);
+                    self.monitors[mon].layers[active].last_focused = Some(n);
+                    sys.focus(n);
+                } else if let Some(other) = self.monitor_on_side(mon, side) {
+                    self.refocus(sys, other);
+                }
+            }
+            Command::Move(side) => {
+                let mon = self.focused_monitor;
+                let active = self.monitors[mon].active;
+                let area = self.tiling_area(mon);
+                let gap = self.cfg.general.inner_gap.max(0);
+                let Some(win) = self.focused.filter(|w| self.is_tiled(*w)) else {
+                    return Outcome::Continue;
+                };
+                if let Some(n) = self.monitors[mon].layers[active].tree.neighbor(win, side, area, gap) {
+                    self.monitors[mon].layers[active].tree.swap(win, n);
+                    self.apply(sys);
+                } else if let Some(other) = self.monitor_on_side(mon, side) {
+                    self.send_to_monitor(sys, win, other);
+                }
+            }
+            Command::ToggleFloating => {
+                let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) else {
+                    return Outcome::Continue;
+                };
+                if self.windows[&win].floating {
+                    self.detach(win);
+                    if let Some(w) = self.windows.get_mut(&win) {
+                        w.floating = false;
+                        w.target = None;
+                    }
+                    self.attach(win, None);
+                    let (m, l) = (self.windows[&win].monitor, self.windows[&win].layer);
+                    self.monitors[m].layers[l].last_focused = Some(win);
+                } else {
+                    self.float_window(win);
+                }
+                self.apply(sys);
+                self.changed = true;
+            }
+            Command::Close => {
+                if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {
+                    sys.close(win);
+                }
+            }
+            Command::FocusMonitor(step) => {
+                let target = self.monitor_step(self.focused_monitor, step);
+                self.refocus(sys, target);
+            }
+            Command::MoveToMonitor(step) => {
+                if let Some(win) = self.focused.filter(|w| self.is_tiled(*w)) {
+                    let target = self.monitor_step(self.windows[&win].monitor, step);
+                    self.send_to_monitor(sys, win, target);
+                }
+            }
+            Command::Retile => {
+                self.invalidate();
+                self.adopt_all(sys);
+                self.sync_cloaks(sys);
+            }
+            Command::Balance => {
+                let mon = self.focused_monitor;
+                let active = self.monitors[mon].active;
+                self.monitors[mon].layers[active].tree.balance();
+                self.apply(sys);
+            }
+            Command::Resize(dir, delta) => {
+                if let Some(win) = self.focused.filter(|w| self.is_tiled(*w)) {
+                    let (m, l) = (self.windows[&win].monitor, self.windows[&win].layer);
+                    self.monitors[m].layers[l].tree.resize(win, dir, delta);
+                    self.apply(sys);
+                }
+            }
+        }
+        Outcome::Continue
+    }
+
+    // ------------------------------------------------------- config / shutdown
+
+    /// Swap in a new configuration (reload).
+    pub fn set_config(&mut self, sys: &mut dyn Sys, cfg: Config) {
+        self.policy = cfg.policy();
+        self.router.enabled = cfg.pinned.enabled;
+        self.router.hint_timeout_ms = cfg.pinned.hint_timeout_ms;
+        if let Ok(mode) = cfg.route_mode() {
+            self.router.mode = mode;
+        }
+        self.router.set_overrides(cfg.pinned_overrides());
+        self.cfg = cfg;
+        self.invalidate();
+        self.apply(sys);
+        self.changed = true;
+    }
+
+    /// Show every window again and put tiled ones back where they were found.
+    pub fn restore_all(&mut self, sys: &mut dyn Sys) {
+        let wins: Vec<WinId> = self.windows.keys().copied().collect();
+        for win in wins {
+            self.set_cloak(sys, win, false);
+            sys.restore(win);
+        }
+    }
+}

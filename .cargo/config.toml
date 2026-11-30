@@ -1,0 +1,7 @@
+# Only applies when building with the LLVM-based GNU toolchain
+# (stable-x86_64-pc-windows-gnullvm), which needs no Visual Studio Build Tools.
+# It links with the linker that ships inside the Rust toolchain.
+# The MSVC toolchain ignores this section.
+[target.x86_64-pc-windows-gnullvm]
+linker = "rust-lld"
+rustflags = ["-Clinker-flavor=ld.lld", "-Clink-self-contained=yes"]
