@@ -64,7 +64,7 @@ pub enum Command {
     /// Move the focused window to a layer of its own monitor and follow it.
     MoveToWorkspace(usize),
     /// Show a layer on the given screen and focus there. This is what a layer
-    /// key becomes when the Alt key held names the screen.
+    /// key becomes when the chord names the screen (Ctrl added: the second).
     FocusLayerOn(Screen, usize),
     /// Move the focused window to a layer of the given screen and follow it.
     MoveToLayerOn(Screen, usize),
