@@ -89,7 +89,7 @@ struct KeyTable {
     /// Keys whose key-down was swallowed; their key-up is swallowed too.
     swallowed: HashSet<u32>,
     pinned_enabled: bool,
-    /// Which Alt key is held decides the monitor a layer key acts on.
+    /// Layer keys act on the primary monitor, with Ctrl added on the second.
     alt_picks_screen: bool,
 }
 
@@ -200,8 +200,6 @@ fn current_mods() -> u8 {
     m
 }
 
-const VK_RIGHT_ALT: u16 = 0xA5;
-
 fn layer_command(cmd: Command) -> bool {
     matches!(cmd, Command::FocusWorkspace(_) | Command::MoveToWorkspace(_))
 }
@@ -251,20 +249,26 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             return false;
         }
-        let right_alt = k.alt_picks_screen && key_down(VK_RIGHT_ALT);
         let mut found = k.map.get(&Hotkey { mods, vk }).copied();
-        if found.is_none() && right_alt && mods & MOD_CTRL != 0 {
-            // On keyboard layouts where the right Alt is AltGr, Windows
-            // reports it as Ctrl+Alt. Read it as plain Alt for the layer keys.
-            found = k.map.get(&Hotkey { mods: mods & !MOD_CTRL, vk }).copied().filter(|c| layer_command(*c));
-        }
         if k.alt_picks_screen && mods & MOD_ALT != 0 {
-            let screen = if right_alt { Screen::Secondary } else { Screen::Primary };
-            found = found.map(|cmd| match cmd {
-                Command::FocusWorkspace(layer) => Command::FocusLayerOn(screen, layer),
-                Command::MoveToWorkspace(layer) => Command::MoveToLayerOn(screen, layer),
-                other => other,
-            });
+            // A layer key acts on the primary monitor; the same chord with
+            // Ctrl added acts on the second one. A chord bound with Ctrl in
+            // the config is taken as written.
+            let screen = if mods & MOD_CTRL == 0 {
+                Some(Screen::Primary)
+            } else if found.is_none() {
+                found = k.map.get(&Hotkey { mods: mods & !MOD_CTRL, vk }).copied().filter(|c| layer_command(*c));
+                Some(Screen::Secondary)
+            } else {
+                None
+            };
+            if let Some(screen) = screen {
+                found = found.map(|cmd| match cmd {
+                    Command::FocusWorkspace(layer) => Command::FocusLayerOn(screen, layer),
+                    Command::MoveToWorkspace(layer) => Command::MoveToLayerOn(screen, layer),
+                    other => other,
+                });
+            }
         }
         match found {
             Some(cmd) => {

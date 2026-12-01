@@ -452,13 +452,13 @@ fn a_layer_key_can_name_its_screen_wherever_focus_is() {
     wm.handle_command(&mut sys, Command::FocusMonitor(-1));
     assert_eq!(wm.focused_monitor, 1);
 
-    // Left Alt: the primary, although focus is on the other monitor.
+    // alt+3: the primary, although focus is on the other monitor.
     wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Primary, 2));
     assert_eq!((wm.monitors[0].active, wm.monitors[1].active), (2, 0));
     assert_eq!(wm.focused_monitor, 0);
     assert!(sys.cloaked(1));
 
-    // Right Alt: the secondary, although focus is now on the primary.
+    // ctrl+alt+5: the secondary, although focus is now on the primary.
     wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Secondary, 4));
     assert_eq!((wm.monitors[0].active, wm.monitors[1].active), (2, 4));
     assert_eq!(wm.focused_monitor, 1);
@@ -479,7 +479,7 @@ fn a_window_can_be_sent_to_a_layer_of_the_other_screen() {
     assert!(!sys.cloaked(1) && !sys.cloaked(2));
     assert_eq!((sys.fg, wm.focused_monitor), (2, 1));
 
-    // And back with the left Alt, onto another layer of the primary.
+    // And back without Ctrl, onto another layer of the primary.
     wm.handle_command(&mut sys, Command::MoveToLayerOn(Screen::Primary, 6));
     assert_eq!((wm.windows[&2].monitor, wm.windows[&2].layer), (0, 6));
     assert_eq!(wm.monitors[0].active, 6);

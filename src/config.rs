@@ -37,8 +37,8 @@ pub struct General {
     pub top_gap: i32,
     /// "behind" (default), "offscreen" or "hide".
     pub hide_method: String,
-    /// Layer keys held with the left Alt act on the primary monitor, with the
-    /// right Alt on the secondary. Off: they act on the focused monitor.
+    /// Layer keys act on the primary monitor, and with Ctrl added on the
+    /// secondary. Off: they act on the focused monitor.
     pub alt_picks_screen: bool,
 }
 

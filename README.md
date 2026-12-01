@@ -26,8 +26,10 @@ With `hide_method = "offscreen"`, if winmgr is ever killed while windows are hid
 
 | Keys | Action |
 | --- | --- |
-| `alt+1` .. `alt+0` | Show layer 1..9, 0: with the left Alt on the primary monitor, with the right Alt on the second monitor |
-| `alt+shift+1` .. `alt+shift+0` | Move the focused window to that layer of that monitor and follow it |
+| `alt+1` .. `alt+0` | Show layer 1..9, 0 on the primary monitor |
+| `ctrl+alt+1` .. `ctrl+alt+0` | Show layer 1..9, 0 on the second monitor |
+| `alt+shift+1` .. `alt+shift+0` | Move the focused window to that layer of the primary monitor and follow it |
+| `ctrl+alt+shift+1` .. `ctrl+alt+shift+0` | The same, on the second monitor |
 | `alt+v` | Toggle the split between side by side and stacked |
 | `alt+h/j/k/l` or arrows | Focus left / down / up / right (crosses to the next monitor at the edge) |
 | `alt+shift+h/j/k/l` or arrows | Move the window left / down / up / right |
@@ -46,7 +48,7 @@ With `hide_method = "offscreen"`, if winmgr is ever killed while windows are hid
 | `alt+shift+r` | Reload the configuration |
 | `alt+shift+e` | Exit and restore all windows |
 
-Only the layer keys care which Alt is held; every other key works the same with either. With one monitor both Alts mean that monitor, and with more than two the right Alt means the first one that is not the primary, left to right. Set `alt_picks_screen = false` under `[general]` to have layer keys act on the focused monitor instead, which you will want if your keyboard layout types characters with AltGr and a digit.
+With one monitor the Ctrl forms act on that monitor too, and with more than two they mean the first one that is not the primary, left to right. Set `alt_picks_screen = false` under `[general]` to have `alt+N` act on the focused monitor instead, which you will want if your keyboard layout types characters with AltGr and a digit (Windows reads AltGr as Ctrl+Alt).
 
 With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there, drag a window edge to resize the split. Click a layer number in the bar to switch to it.
 

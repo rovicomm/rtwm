@@ -12,10 +12,11 @@ top_gap = 30           # space kept free for the bar, only used when bar.reserve
 #   "offscreen"  moved just past the edge of the screen
 #   "hide"       hidden outright; they also leave the taskbar
 hide_method = "behind"
-# The Alt key held with a layer key names the screen: left Alt is the primary
-# monitor, right Alt the second one. false: layer keys act on the monitor that
-# has focus. On keyboard layouts that type characters with AltGr + a digit,
-# true takes those key presses over.
+# Layer keys name their screen: alt+N is the primary monitor, ctrl+alt+N the
+# second one (the same with shift, to send a window there). false: alt+N acts
+# on the monitor that has focus and ctrl+alt+N does nothing. On keyboard
+# layouts that type characters with AltGr + a digit, true takes those key
+# presses over.
 alt_picks_screen = true
 
 [floating]
@@ -85,8 +86,8 @@ route_existing = true    # at startup, also send already-open pinned apps to the
 # Key bindings are merged over the defaults below. Set a chord to "none" to
 # remove it. Win+number is never captured; Windows keeps handling it.
 #
-#   alt+1..9,0            focus_workspace N     (left Alt: primary monitor, right Alt: second monitor)
-#   alt+shift+1..9,0      move_to_workspace N   (moves the window there and follows it; same left/right rule)
+#   alt+1..9,0            focus_workspace N     (on the primary monitor; add ctrl for the second monitor)
+#   alt+shift+1..9,0      move_to_workspace N   (moves the window there and follows it; add ctrl for the second monitor)
 #   alt+v                 toggle_direction      (split side by side / stacked)
 #   alt+h/j/k/l, arrows   focus left/down/up/right
 #   alt+shift+h/j/k/l     move left/down/up/right
