@@ -50,6 +50,8 @@ pub trait Sys {
     fn is_maximized(&self, win: WinId) -> bool;
     /// The foreground window, 0 if none.
     fn foreground(&self) -> WinId;
+    /// Where the mouse pointer is, in screen coordinates.
+    fn cursor_pos(&self) -> Option<(i32, i32)>;
     fn monitors(&self) -> Vec<MonitorInfo>;
     /// All top-level windows, topmost first.
     fn top_level_windows(&self) -> Vec<WinId>;
@@ -280,7 +282,7 @@ impl Wm {
     pub fn tiling_area(&self, mon: usize) -> Rect {
         let m = &self.monitors[mon];
         let mut area = m.info.work.shrink(self.cfg.general.outer_gap.max(0));
-        if self.cfg.bar.enabled && self.cfg.bar.reserve_space && m.info.primary {
+        if self.cfg.bar.enabled && self.cfg.bar.reserve_space {
             // The bar scales with the monitor, so the room left for it must too.
             let top = self.cfg.general.top_gap.max(0) * m.info.dpi.max(96) as i32 / 96;
             area = area.shrink_ltrb(0, top, 0, 0);
@@ -1167,20 +1169,40 @@ impl Wm {
     /// The user finished dragging or resizing a window with the mouse.
     fn on_move_size_end(&mut self, sys: &mut dyn Sys, win: WinId) {
         self.dragging = None;
-        if !self.is_tiled(win) {
+        let Some(w) = self.windows.get(&win) else { return };
+        if w.minimized {
+            return;
+        }
+        let (mon, layer, floating) = (w.monitor, w.layer, w.floating);
+        let Some(frame) = sys.frame_rect(win) else { return };
+        // The window lands on the monitor the pointer let go of it on. Its
+        // centre can still be on the old one, and an app that rescales as it
+        // crosses to a monitor of another scale changes size on the way.
+        let drop = sys.cursor_pos().unwrap_or(frame.center());
+        let tmon = self.monitor_at(drop);
+        if floating {
+            // A float stays where it was dropped; it only changes monitor.
+            if tmon != mon && layer != SCRATCH {
+                let tlayer = self.monitors[tmon].active;
+                self.detach(win);
+                if let Some(w) = self.windows.get_mut(&win) {
+                    w.monitor = tmon;
+                    w.layer = tlayer;
+                    w.home = None;
+                }
+                self.attach(win, None);
+                self.focused_monitor = tmon;
+                self.changed = true;
+            }
             return;
         }
         // Dragging a full-screen window takes it out of full screen.
         if let Some(w) = self.windows.get_mut(&win) {
             w.fullscreen = false;
         }
-        let Some(frame) = sys.frame_rect(win) else { return };
-        let (mon, layer, accepted) = {
-            let w = &self.windows[&win];
-            (w.monitor, w.layer, w.accepted.unwrap_or(frame))
-        };
+        let accepted = self.windows[&win].accepted.unwrap_or(frame);
         let (dw, dh) = (frame.w - accepted.w, frame.h - accepted.h);
-        if dw.abs() > 4 || dh.abs() > 4 {
+        if tmon == mon && (dw.abs() > 4 || dh.abs() > 4) {
             // Resized by an edge: move the matching split instead of floating.
             let area = self.tiling_area(mon);
             let tree = &mut self.monitors[mon].layers[layer].tree;
@@ -1191,9 +1213,8 @@ impl Wm {
                 tree.resize(win, Direction::Vertical, dh as f32 / area.h as f32);
             }
         } else {
-            // Moved: drop it onto whatever tile is under its centre.
-            let center = frame.center();
-            let tmon = self.monitor_at(center);
+            // Moved: drop it onto the tile under the pointer. Without a
+            // pointer position that is the tile under the window's centre.
             let tlayer = self.monitors[tmon].active;
             let area = self.tiling_area(tmon);
             let gap = self.cfg.general.inner_gap.max(0);
@@ -1201,7 +1222,7 @@ impl Wm {
                 .tree
                 .layout(area, gap)
                 .into_iter()
-                .find(|(w, r)| *w != win && r.contains(center.0, center.1))
+                .find(|(w, r)| *w != win && r.contains(drop.0, drop.1))
                 .map(|(w, _)| w);
             if tmon == mon && tlayer == layer {
                 if let Some(other) = under {
@@ -1388,6 +1409,19 @@ impl Wm {
         idx
     }
 
+    /// The window a "move the focused window" command acts on: the focused
+    /// one, else the foreground window if winmgr manages it.
+    fn window_to_move(&self, sys: &dyn Sys) -> Option<WinId> {
+        let win = self
+            .focused
+            .filter(|w| self.windows.contains_key(w))
+            .or_else(|| Some(sys.foreground()).filter(|w| self.windows.contains_key(w)));
+        if win.is_none() {
+            crate::log!("no window to move: the foreground window {:#x} is not managed", sys.foreground());
+        }
+        win
+    }
+
     /// The monitor a screen role stands for with the monitors as they are.
     fn screen_monitor(&self, screen: Screen) -> usize {
         let primary = self.monitors.iter().position(|m| m.info.primary).unwrap_or(0);
@@ -1466,7 +1500,7 @@ impl Wm {
             }
             Command::MoveToWorkspace(layer) => {
                 self.router.clear_hint();
-                if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {
+                if let Some(win) = self.window_to_move(sys) {
                     if self.windows[&win].stash.is_some() {
                         // Out of the stash, onto that layer.
                         self.unstash_window(sys, win, Some(layer), true);
@@ -1485,7 +1519,7 @@ impl Wm {
             Command::MoveToLayerOn(screen, layer) => {
                 self.router.clear_hint();
                 let mon = self.screen_monitor(screen);
-                if let Some(win) = self.focused.filter(|w| self.windows.contains_key(w)) {
+                if let Some(win) = self.window_to_move(sys) {
                     if self.windows[&win].stash.is_some() {
                         // Out of the stash, onto that layer of that screen.
                         self.focused_monitor = mon;
@@ -1495,9 +1529,19 @@ impl Wm {
                     }
                 }
             }
-            Command::ToggleScratch => {
+            Command::FocusLayerAt(mon, layer) => {
                 self.router.clear_hint();
-                let mon = self.focused_monitor;
+                if mon < self.monitors.len() && layer < SCRATCH {
+                    self.show_layer(sys, mon, layer);
+                    self.refocus(sys, mon);
+                }
+            }
+            Command::ToggleScratch | Command::ToggleScratchAt(_) => {
+                self.router.clear_hint();
+                let mon = match cmd {
+                    Command::ToggleScratchAt(mon) if mon < self.monitors.len() => mon,
+                    _ => self.focused_monitor,
+                };
                 if self.monitors[mon].stash_shown {
                     self.hide_stash(sys, mon);
                 } else {

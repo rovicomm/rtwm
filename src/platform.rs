@@ -861,6 +861,11 @@ impl Sys for WinSys {
     fn foreground(&self) -> WinId {
         foreground()
     }
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        let mut p = windows::Win32::Foundation::POINT::default();
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p).ok()? };
+        Some((p.x, p.y))
+    }
     fn monitors(&self) -> Vec<MonitorInfo> {
         monitors()
     }

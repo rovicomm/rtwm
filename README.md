@@ -5,7 +5,7 @@ A small tiling window manager for Windows 11, in the spirit of GlazeWM + Zebar.
 - **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by winmgr.
 - **Stash**: park a window with `alt+shift+s` and recall it on top of anything with `alt+s`.
 - **Tiling**: a new window takes half of the focused window's space.
-- **Top bar**: a small translucent pill at the top centre showing the layers and the date and time, drawn over your windows.
+- **Top bar**: a small translucent pill at the top centre of every monitor showing that monitor's layers and the date and time, drawn over your windows.
 - **Focus highlight**: a thin glowing blue outline around the active window.
 - **Pinned apps**: the app pinned at taskbar position N opens on layer N of the primary monitor.
 - **Hands off**: dialogs, popups, installers and save/close prompts are never tiled, moved or resized.
@@ -50,7 +50,7 @@ With `hide_method = "offscreen"`, if winmgr is ever killed while windows are hid
 
 With one monitor the Ctrl forms act on that monitor too, and with more than two they mean the first one that is not the primary, left to right. Set `alt_picks_screen = false` under `[general]` to have `alt+N` act on the focused monitor instead, which you will want if your keyboard layout types characters with AltGr and a digit (Windows reads AltGr as Ctrl+Alt).
 
-With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there, drag a window edge to resize the split. Click a layer number in the bar to switch to it.
+With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there (it lands on the monitor the pointer is on when you let go; a floating window keeps the spot you dropped it at), drag a window edge to resize the split. Click a layer number in a monitor's bar to switch that monitor to it.
 
 `Win+number` is never captured. Windows keeps handling it; winmgr only watches it to know which layer the app belongs on.
 

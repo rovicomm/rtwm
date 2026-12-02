@@ -47,7 +47,9 @@ OPTIONS
   --no-bar         run without the top bar
   --only <exe>     manage only windows of this exe (for testing), e.g. notepad.exe
 
-Default keys: alt+1..0 switch layer, alt+shift+1..0 move window to layer,
+Default keys: alt+1..0 switch layer, alt+shift+1..0 move window to layer
+(on the primary monitor; add ctrl for the second monitor: ctrl+alt+2 shows
+its layer 2, ctrl+alt+shift+2 sends the focused window there),
 alt+v toggle split direction, alt+h/j/k/l focus, alt+shift+h/j/k/l move,
 alt+n / alt+p next / previous window, alt+t float centred and back,
 alt+shift+enter new floating terminal, alt+f full screen and back,

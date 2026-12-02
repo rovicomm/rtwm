@@ -5,7 +5,7 @@
 [general]
 inner_gap = 8          # pixels between tiled windows
 outer_gap = 8          # pixels between tiled windows and the screen edge
-top_gap = 30           # space kept free for the bar, only used when bar.reserve_space = true
+top_gap = 30           # space kept free for the bar on every monitor, only used when bar.reserve_space = true
 # How windows on layers that are not showing are kept out of the way:
 #   "behind"     sent to the back; they keep their place, so they show through
 #                gaps and on a layer with nothing in front of them
