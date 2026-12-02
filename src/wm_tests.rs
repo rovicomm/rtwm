@@ -38,6 +38,8 @@ struct Fake {
     desktop_focused: u32,
     closed: Vec<WinId>,
     launched: Vec<String>,
+    /// Where the pointer is, when a test cares.
+    cursor: Option<(i32, i32)>,
     /// How often winmgr asked for the hidden windows to be put out of sight again.
     reseated: u32,
     /// Windows brought back into view, in the order winmgr asked for them.
@@ -121,6 +123,9 @@ impl Sys for Fake {
     }
     fn foreground(&self) -> WinId {
         self.fg
+    }
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        self.cursor
     }
     fn monitors(&self) -> Vec<MonitorInfo> {
         self.mons.clone()
@@ -436,7 +441,7 @@ fn layers_are_independent_per_monitor() {
     assert_eq!(wm.focused_monitor, 1);
     open(&mut wm, &mut sys, 2, main_window(EDGE, ON_LEFT));
     assert_eq!(wm.windows[&2].monitor, 1);
-    assert_eq!(sys.frame(2), Rect::new(-1912, 8, 1904, 1016), "no top gap off the bar's monitor");
+    assert_eq!(sys.frame(2), Rect::new(-1912, 8, 1904, 1016), "it fills the left monitor");
 
     wm.handle_command(&mut sys, Command::FocusWorkspace(3));
     assert_eq!(wm.monitors[1].active, 3);
@@ -748,6 +753,93 @@ fn dragging_to_another_monitor_moves_the_window_there() {
     assert_eq!(wm.windows[&2].monitor, 1);
     assert_eq!(sys.frame(2), Rect::new(-1912, 8, 1904, 1016));
     assert_eq!(sys.frame(1), AREA);
+}
+
+#[test]
+fn a_window_that_rescales_on_the_way_to_another_monitor_still_moves_there() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    wm.handle_event(&mut sys, Event::MoveSizeStart(2));
+    // The other monitor has another scale: the app resizes itself as it crosses.
+    let f = sys.frame(2);
+    sys.wins.get_mut(&2).unwrap().frame = Rect::new(-1500, 100, f.w * 4 / 5, f.h * 4 / 5);
+    sys.cursor = Some((-1400, 110));
+    wm.handle_event(&mut sys, Event::MoveSizeEnd(2));
+    assert_eq!(wm.windows[&2].monitor, 1);
+    assert_eq!(sys.frame(2), Rect::new(-1912, 8, 1904, 1016));
+    assert_eq!(sys.frame(1), AREA, "the split it left is not resized");
+}
+
+#[test]
+fn a_drag_ends_on_the_monitor_under_the_pointer() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_event(&mut sys, Event::MoveSizeStart(1));
+    // A wide tile held by its right end: most of it is still on the primary.
+    let f = sys.frame(1);
+    sys.wins.get_mut(&1).unwrap().frame = Rect { x: -400, y: 100, ..f };
+    sys.cursor = Some((-20, 110));
+    wm.handle_event(&mut sys, Event::MoveSizeEnd(1));
+    assert_eq!(wm.windows[&1].monitor, 1);
+    assert_eq!(wm.focused_monitor, 1);
+    assert_eq!(sys.frame(1), Rect::new(-1912, 8, 1904, 1016));
+}
+
+#[test]
+fn a_float_dragged_to_another_monitor_belongs_to_it() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Secondary, 2));
+    activate(&mut wm, &mut sys, 1);
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    assert!(wm.windows[&1].floating);
+    wm.handle_event(&mut sys, Event::MoveSizeStart(1));
+    let dropped = Rect::new(-1500, 100, 800, 600);
+    sys.wins.get_mut(&1).unwrap().frame = dropped;
+    sys.cursor = Some((-1200, 110));
+    wm.handle_event(&mut sys, Event::MoveSizeEnd(1));
+    assert_eq!((wm.windows[&1].monitor, wm.windows[&1].layer), (1, 2), "the layer showing there");
+    assert_eq!(sys.frame(1), dropped, "it stays where it was dropped");
+    // It now comes and goes with that monitor's layers, not the primary's.
+    wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Primary, 5));
+    assert!(!sys.cloaked(1));
+    wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Secondary, 0));
+    assert!(sys.cloaked(1));
+}
+
+#[test]
+fn a_click_on_a_bar_acts_on_its_monitor() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    assert_eq!(wm.focused_monitor, 0);
+    wm.handle_command(&mut sys, Command::FocusLayerAt(1, 3));
+    assert_eq!(wm.monitors[1].active, 3);
+    assert_eq!(wm.monitors[0].active, 0, "the primary is unaffected");
+    assert_eq!(wm.focused_monitor, 1);
+    wm.handle_command(&mut sys, Command::FocusLayerAt(0, 2));
+    assert_eq!(wm.monitors[0].active, 2);
+    // The stash chip of the left monitor's bar shows the stash there.
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::MoveToScratch);
+    wm.handle_command(&mut sys, Command::ToggleScratchAt(1));
+    assert!(wm.monitors[1].stash_shown && !wm.monitors[0].stash_shown);
+    assert_eq!(wm.windows[&2].monitor, 1);
+    wm.handle_command(&mut sys, Command::ToggleScratchAt(1));
+    assert!(!wm.monitors[1].stash_shown);
+    // A monitor that is gone by the time the click is handled.
+    wm.handle_command(&mut sys, Command::FocusLayerAt(7, 1));
+}
+
+#[test]
+fn sending_to_the_second_screen_works_without_a_focus_record() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    wm.focused = None;
+    wm.handle_command(&mut sys, Command::MoveToLayerOn(Screen::Secondary, 1));
+    assert_eq!((wm.windows[&1].monitor, wm.windows[&1].layer), (1, 1));
+    assert_eq!(sys.frame(1), Rect::new(-1912, 8, 1904, 1016));
+    assert_eq!(wm.monitors[1].active, 1);
 }
 
 #[test]
@@ -1168,7 +1260,7 @@ fn bar_space_is_reserved_only_when_asked() {
     let cfg = Config::parse("[bar]\nreserve_space = true").unwrap();
     let mut wm = Wm::new(cfg, &mut sys);
     assert_eq!(wm.tiling_area(0), Rect::new(8, 38, 2032, 1058), "tiles stop below the bar");
-    assert_eq!(wm.tiling_area(1), Rect::new(-1912, 8, 1904, 1016), "only on the bar's monitor");
+    assert_eq!(wm.tiling_area(1), Rect::new(-1912, 38, 1904, 986), "every monitor has a bar");
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
     assert_eq!(sys.frame(1).y, 38);
 

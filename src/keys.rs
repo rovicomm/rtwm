@@ -68,6 +68,11 @@ pub enum Command {
     FocusLayerOn(Screen, usize),
     /// Move the focused window to a layer of the given screen and follow it.
     MoveToLayerOn(Screen, usize),
+    /// Show a layer on the monitor with this index and focus there (a click
+    /// on that monitor's bar).
+    FocusLayerAt(usize, usize),
+    /// `ToggleScratch` on the monitor with this index.
+    ToggleScratchAt(usize),
     ToggleDirection,
     Focus(Side),
     /// Focus the next (+1) or previous (-1) window on the layer, floats included.

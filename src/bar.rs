@@ -1,12 +1,13 @@
-//! The top bar: a small translucent pill at the top centre of the primary
-//! monitor showing the ten layers plus the stash layer (active / occupied /
-//! empty) and the date and time.
+//! The top bar: a small translucent pill at the top centre of a monitor
+//! showing that monitor's ten layers plus the stash layer (active / occupied /
+//! empty) and the date and time. Every monitor gets its own.
 //!
 //! It is a layered, never-activating popup. Shapes are drawn by the software
 //! canvas in `draw.rs` (anti-aliased); GDI only renders the text, into a mask
 //! that is then composited at full opacity over the translucent background.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 
 use windows::core::{w, PCWSTR};
@@ -35,11 +36,17 @@ const CLASS: PCWSTR = w!("winmgr_bar");
 const CLOCK_TIMER: usize = 10;
 const MA_NOACTIVATE: isize = 3;
 
+/// Left and right edge of each chip.
+type ChipSpans = Vec<(i32, i32)>;
+/// Takes the bar's window and the layer index.
+type ClickFn = fn(isize, usize);
+
 thread_local! {
-    /// Horizontal extent of each layer chip in client pixels, for clicks.
-    static CHIPS: RefCell<Vec<(i32, i32)>> = const { RefCell::new(Vec::new()) };
-    /// Called with the layer index when a chip is clicked.
-    static ON_CLICK: RefCell<Option<fn(usize)>> = const { RefCell::new(None) };
+    /// Horizontal extent of each layer chip in client pixels, for clicks,
+    /// per bar window.
+    static CHIPS: RefCell<HashMap<isize, ChipSpans>> = RefCell::new(HashMap::new());
+    /// Called with the bar's window and the layer index when a chip is clicked.
+    static ON_CLICK: RefCell<Option<ClickFn>> = const { RefCell::new(None) };
     /// Called once a second so the clock can be refreshed.
     static ON_TICK: RefCell<Option<fn()>> = const { RefCell::new(None) };
 }
@@ -49,10 +56,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE),
         WM_LBUTTONDOWN => {
             let x = (lp.0 & 0xFFFF) as i16 as i32;
-            let hit = CHIPS.with(|c| c.borrow().iter().position(|(l, r)| x >= *l && x < *r));
+            let key = hwnd.0 as isize;
+            let hit = CHIPS
+                .with(|c| c.borrow().get(&key).and_then(|spans| spans.iter().position(|(l, r)| x >= *l && x < *r)));
             if let Some(i) = hit {
                 if let Some(f) = ON_CLICK.with(|f| *f.borrow()) {
-                    f(i);
+                    f(key, i);
                 }
             }
             LRESULT(0)
@@ -158,6 +167,12 @@ pub struct Bar {
     scale: f32,
     height: i32,
     y_offset: i32,
+    dpi: u32,
+    /// Unscaled settings, kept so the bar can follow a change of scale.
+    base_height: i32,
+    base_y_offset: i32,
+    font_size: f32,
+    face: Vec<u16>,
     time_format: String,
     bg: Rgba,
     fg: Rgba,
@@ -173,10 +188,36 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+fn scale_for(dpi: u32) -> f32 {
+    dpi.max(96) as f32 / 96.0
+}
+
+/// `face` must be NUL-terminated.
+fn make_font(face: &[u16], size: f32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -(size.round() as i32),
+            0,
+            0,
+            0,
+            600, // semi-bold
+            0,
+            0,
+            0,
+            Default::default(), // DEFAULT_CHARSET
+            Default::default(),
+            Default::default(),
+            ANTIALIASED_QUALITY,
+            0,
+            PCWSTR(face.as_ptr()),
+        )
+    }
+}
+
 impl Bar {
-    /// Create the bar on the given (primary) monitor.
-    pub fn create(cfg: &config::Bar, primary: &MonitorInfo, on_click: fn(usize), on_tick: fn()) -> Option<Bar> {
-        let scale = primary.dpi.max(96) as f32 / 96.0;
+    /// Create the bar of the given monitor.
+    pub fn create(cfg: &config::Bar, mon: &MonitorInfo, on_click: ClickFn, on_tick: fn()) -> Option<Bar> {
+        let scale = scale_for(mon.dpi);
         let color = |s: &str| config::parse_color(s).unwrap_or([1.0, 1.0, 1.0, 1.0]);
         unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
@@ -204,22 +245,7 @@ impl Bar {
             )
             .ok()?;
             let face: Vec<u16> = cfg.font.encode_utf16().chain(std::iter::once(0)).collect();
-            let font = CreateFontW(
-                -((cfg.font_size * scale).round() as i32),
-                0,
-                0,
-                0,
-                600, // semi-bold
-                0,
-                0,
-                0,
-                Default::default(), // DEFAULT_CHARSET
-                Default::default(),
-                Default::default(),
-                ANTIALIASED_QUALITY,
-                0,
-                PCWSTR(face.as_ptr()),
-            );
+            let font = make_font(&face, cfg.font_size * scale);
             ON_CLICK.with(|f| *f.borrow_mut() = Some(on_click));
             ON_TICK.with(|f| *f.borrow_mut() = Some(on_tick));
             SetTimer(Some(hwnd), CLOCK_TIMER, 1000, None);
@@ -229,23 +255,45 @@ impl Bar {
                 scale,
                 height: ((cfg.height as f32) * scale).round() as i32,
                 y_offset: ((cfg.y_offset as f32) * scale).round() as i32,
+                dpi: mon.dpi,
+                base_height: cfg.height,
+                base_y_offset: cfg.y_offset,
+                font_size: cfg.font_size,
+                face,
                 time_format: cfg.time_format.clone(),
                 bg: color(&cfg.background),
                 fg: color(&cfg.foreground),
                 active: color(&cfg.active),
                 occupied: color(&cfg.occupied),
                 empty: color(&cfg.empty),
-                work: primary.work,
+                work: mon.work,
                 last: None,
                 visible: false,
             })
         }
     }
 
-    /// Follow the primary monitor after a display change.
-    pub fn set_monitor(&mut self, primary: &MonitorInfo) {
-        if self.work != primary.work {
-            self.work = primary.work;
+    /// The bar's window, as the click callback reports it.
+    pub fn id(&self) -> isize {
+        self.hwnd.0 as isize
+    }
+
+    /// Follow the monitor after a display change: its place and its scale.
+    pub fn set_monitor(&mut self, mon: &MonitorInfo) {
+        if self.work != mon.work {
+            self.work = mon.work;
+            self.last = None;
+        }
+        if self.dpi != mon.dpi {
+            self.dpi = mon.dpi;
+            self.scale = scale_for(mon.dpi);
+            self.height = (self.base_height as f32 * self.scale).round() as i32;
+            self.y_offset = (self.base_y_offset as f32 * self.scale).round() as i32;
+            let font = make_font(&self.face, self.font_size * self.scale);
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(self.font.0));
+            }
+            self.font = font;
             self.last = None;
         }
     }
@@ -373,12 +421,13 @@ impl Bar {
         canvas.blend_mask(&mask, clock_x, w, self.fg);
 
         present(self.hwnd, &canvas, self.work.x + (self.work.w - w) / 2, self.work.y + self.y_offset);
-        CHIPS.with(|c| *c.borrow_mut() = chip_spans);
+        CHIPS.with(|c| c.borrow_mut().insert(self.id(), chip_spans));
     }
 }
 
 impl Drop for Bar {
     fn drop(&mut self) {
+        CHIPS.with(|c| c.borrow_mut().remove(&self.id()));
         unsafe {
             let _ = KillTimer(Some(self.hwnd), CLOCK_TIMER);
             let _ = DestroyWindow(self.hwnd);

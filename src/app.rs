@@ -96,7 +96,8 @@ struct KeyTable {
 struct App {
     wm: Wm,
     sys: WinSys,
-    bar: Option<Bar>,
+    /// One bar per monitor, with the device name of the monitor it sits on.
+    bars: Vec<(String, Bar)>,
     highlight: Option<Highlight>,
     config_path: PathBuf,
     no_bar: bool,
@@ -204,6 +205,31 @@ fn layer_command(cmd: Command) -> bool {
     matches!(cmd, Command::FocusWorkspace(_) | Command::MoveToWorkspace(_))
 }
 
+/// The command a chord stands for. With `alt_picks_screen`, a layer key acts
+/// on the primary monitor and the same chord with Ctrl added acts on the
+/// second one. A chord bound with Ctrl in the config is taken as written.
+fn resolve_chord(map: &HashMap<Hotkey, Command>, alt_picks_screen: bool, mods: u8, vk: u32) -> Option<Command> {
+    let mut found = map.get(&Hotkey { mods, vk }).copied();
+    if alt_picks_screen && mods & MOD_ALT != 0 {
+        let screen = if mods & MOD_CTRL == 0 {
+            Some(Screen::Primary)
+        } else if found.is_none() {
+            found = map.get(&Hotkey { mods: mods & !MOD_CTRL, vk }).copied().filter(|c| layer_command(*c));
+            Some(Screen::Secondary)
+        } else {
+            None
+        };
+        if let Some(screen) = screen {
+            found = found.map(|cmd| match cmd {
+                Command::FocusWorkspace(layer) => Command::FocusLayerOn(screen, layer),
+                Command::MoveToWorkspace(layer) => Command::MoveToLayerOn(screen, layer),
+                other => other,
+            });
+        }
+    }
+    found
+}
+
 fn is_modifier(vk: u32) -> bool {
     matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
 }
@@ -249,27 +275,7 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             return false;
         }
-        let mut found = k.map.get(&Hotkey { mods, vk }).copied();
-        if k.alt_picks_screen && mods & MOD_ALT != 0 {
-            // A layer key acts on the primary monitor; the same chord with
-            // Ctrl added acts on the second one. A chord bound with Ctrl in
-            // the config is taken as written.
-            let screen = if mods & MOD_CTRL == 0 {
-                Some(Screen::Primary)
-            } else if found.is_none() {
-                found = k.map.get(&Hotkey { mods: mods & !MOD_CTRL, vk }).copied().filter(|c| layer_command(*c));
-                Some(Screen::Secondary)
-            } else {
-                None
-            };
-            if let Some(screen) = screen {
-                found = found.map(|cmd| match cmd {
-                    Command::FocusWorkspace(layer) => Command::FocusLayerOn(screen, layer),
-                    Command::MoveToWorkspace(layer) => Command::MoveToLayerOn(screen, layer),
-                    other => other,
-                });
-            }
-        }
+        let found = resolve_chord(&k.map, k.alt_picks_screen, mods, vk);
         match found {
             Some(cmd) => {
                 k.swallowed.insert(vk);
@@ -419,6 +425,8 @@ fn drain() {
                             })
                             .collect();
                         log!("display changed: {}", list.join(", "));
+                        // A bar for every monitor there is now.
+                        app.make_bars();
                     }
                 }
                 if let Event::Destroyed(win) = ev {
@@ -457,25 +465,28 @@ fn after_dispatch() {
 
 impl App {
     fn refresh_bar(&mut self) {
-        let Some(bar) = self.bar.as_mut() else { return };
-        let primary = self.wm.primary();
-        let prect = self.wm.monitors[primary].info.rect;
-        bar.set_monitor(&self.wm.monitors[primary].info);
-        // Step aside for a fullscreen window on the bar's monitor.
         let fg = platform::foreground();
-        let fullscreen = fg != 0
-            && !matches!(platform::class_name(fg).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd")
-            && platform::frame_rect(fg).is_some_and(|f| {
-                f.x <= prect.x && f.y <= prect.y && f.right() >= prect.right() && f.bottom() >= prect.bottom()
-            });
-        if fullscreen {
-            bar.hide();
-        } else {
-            // Show the layers of the monitor the user is working on.
-            let mon = self.wm.focused_monitor.min(self.wm.monitors.len() - 1);
-            bar.update(self.wm.layer_states(mon));
-            if self.wm.changed {
-                bar.raise();
+        let shell = fg == 0 || matches!(platform::class_name(fg).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd");
+        let fg_frame = if shell { None } else { platform::frame_rect(fg) };
+        for (device, bar) in &mut self.bars {
+            let Some(mon) = self.wm.monitors.iter().position(|m| m.info.device == *device) else {
+                bar.hide();
+                continue;
+            };
+            let info = &self.wm.monitors[mon].info;
+            bar.set_monitor(info);
+            // Step aside for a fullscreen window on the bar's monitor.
+            let r = info.rect;
+            let fullscreen =
+                fg_frame.is_some_and(|f| f.x <= r.x && f.y <= r.y && f.right() >= r.right() && f.bottom() >= r.bottom());
+            if fullscreen {
+                bar.hide();
+            } else {
+                // Each bar shows the layers of its own monitor.
+                bar.update(self.wm.layer_states(mon));
+                if self.wm.changed {
+                    bar.raise();
+                }
             }
         }
         self.wm.changed = false;
@@ -516,25 +527,34 @@ impl App {
         }
     }
 
-    fn make_bar(&mut self) {
-        self.bar = None;
+    /// Put a bar on every monitor.
+    fn make_bars(&mut self) {
+        self.bars.clear();
         if self.no_bar || !self.wm.cfg.bar.enabled {
             return;
         }
-        let primary = self.wm.primary();
-        self.bar = Bar::create(&self.wm.cfg.bar, &self.wm.monitors[primary].info, bar_clicked, bar_tick);
-        if self.bar.is_none() {
-            log!("could not create the bar window");
+        for m in &self.wm.monitors {
+            match Bar::create(&self.wm.cfg.bar, &m.info, bar_clicked, bar_tick) {
+                Some(bar) => self.bars.push((m.info.device.clone(), bar)),
+                None => log!("could not create the bar window for {}", m.info.device),
+            }
         }
     }
 }
 
-fn bar_clicked(layer: usize) {
+fn bar_clicked(bar: isize, layer: usize) {
+    // The click acts on the monitor whose bar it was.
+    let mon = with_app(|app| {
+        let device = &app.bars.iter().find(|(_, b)| b.id() == bar)?.0;
+        app.wm.monitors.iter().position(|m| m.info.device == *device)
+    })
+    .flatten();
+    let Some(mon) = mon else { return };
     // The last chip is the stash, which is toggled rather than switched to.
     if layer == crate::keys::SCRATCH {
-        push(Msg::Command(Command::ToggleScratch));
+        push(Msg::Command(Command::ToggleScratchAt(mon)));
     } else {
-        push(Msg::Command(Command::FocusWorkspace(layer)));
+        push(Msg::Command(Command::FocusLayerAt(mon, layer)));
     }
 }
 
@@ -594,7 +614,7 @@ fn reload() {
             apply_config_side_effects(&cfg);
             with_app(|app| {
                 app.wm.set_config(&mut app.sys, cfg);
-                app.make_bar();
+                app.make_bars();
                 app.make_highlight();
             });
             refresh_pins();
@@ -613,7 +633,7 @@ fn shutdown() {
         return;
     }
     let restored = with_app(|app| {
-        app.bar = None;
+        app.bars.clear();
         app.highlight = None;
         app.wm.restore_all(&mut app.sys);
     });
@@ -709,8 +729,8 @@ pub fn run(opts: Options) -> Result<(), String> {
             wm.windows.len(),
             wm.windows.values().filter(|w| !w.floating).count()
         );
-        let mut app = App { wm, sys, bar: None, highlight: None, config_path: opts.config_path, no_bar: opts.no_bar };
-        app.make_bar();
+        let mut app = App { wm, sys, bars: Vec::new(), highlight: None, config_path: opts.config_path, no_bar: opts.no_bar };
+        app.make_bars();
         app.make_highlight();
         APP.with(|a| *a.borrow_mut() = Some(app));
         SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
@@ -851,5 +871,49 @@ pub fn test_window(title: &str, x: i32, y: i32, dialog: bool, activate: bool) {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keys::MOD_SHIFT;
+
+    fn map() -> HashMap<Hotkey, Command> {
+        let mut m = HashMap::new();
+        m.insert(Hotkey { mods: MOD_ALT, vk: 0x32 }, Command::FocusWorkspace(1));
+        m.insert(Hotkey { mods: MOD_ALT | MOD_SHIFT, vk: 0x32 }, Command::MoveToWorkspace(1));
+        m.insert(Hotkey { mods: MOD_ALT, vk: 0x4C }, Command::Close);
+        m.insert(Hotkey { mods: MOD_ALT | MOD_CTRL, vk: 0x4C }, Command::Retile);
+        m.insert(Hotkey { mods: MOD_ALT | MOD_CTRL, vk: 0x33 }, Command::FocusWorkspace(7));
+        m
+    }
+
+    #[test]
+    fn layer_keys_name_the_screen() {
+        let m = map();
+        let (ctrl, shift) = (MOD_ALT | MOD_CTRL, MOD_ALT | MOD_SHIFT);
+        assert_eq!(resolve_chord(&m, true, MOD_ALT, 0x32), Some(Command::FocusLayerOn(Screen::Primary, 1)));
+        assert_eq!(resolve_chord(&m, true, shift, 0x32), Some(Command::MoveToLayerOn(Screen::Primary, 1)));
+        assert_eq!(resolve_chord(&m, true, ctrl, 0x32), Some(Command::FocusLayerOn(Screen::Secondary, 1)));
+        assert_eq!(resolve_chord(&m, true, ctrl | MOD_SHIFT, 0x32), Some(Command::MoveToLayerOn(Screen::Secondary, 1)));
+    }
+
+    #[test]
+    fn other_chords_are_taken_as_written() {
+        let m = map();
+        // Ctrl only stands for the second screen on layer keys.
+        assert_eq!(resolve_chord(&m, true, MOD_ALT, 0x4C), Some(Command::Close));
+        assert_eq!(resolve_chord(&m, true, MOD_ALT | MOD_CTRL, 0x4C), Some(Command::Retile));
+        assert_eq!(resolve_chord(&m, true, MOD_ALT | MOD_CTRL, 0x57), None);
+        // A layer key bound with Ctrl in the config keeps its meaning.
+        assert_eq!(resolve_chord(&m, true, MOD_ALT | MOD_CTRL, 0x33), Some(Command::FocusWorkspace(7)));
+    }
+
+    #[test]
+    fn without_alt_picks_screen_nothing_is_translated() {
+        let m = map();
+        assert_eq!(resolve_chord(&m, false, MOD_ALT, 0x32), Some(Command::FocusWorkspace(1)));
+        assert_eq!(resolve_chord(&m, false, MOD_ALT | MOD_CTRL, 0x32), None);
     }
 }
