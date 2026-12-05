@@ -45,7 +45,7 @@ impl Canvas {
     }
 
     #[cfg(test)]
-    fn alpha_at(&self, x: i32, y: i32) -> f32 {
+    pub fn alpha_at(&self, x: i32, y: i32) -> f32 {
         (self.px[(y * self.w + x) as usize] >> 24) as f32 / 255.0
     }
 

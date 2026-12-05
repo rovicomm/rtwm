@@ -8,9 +8,6 @@ pub mod fetch;
 pub mod render;
 pub mod window;
 
-// Re-export Rgba from draw module - single source of truth
-pub use crate::draw::Rgba;
-
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
