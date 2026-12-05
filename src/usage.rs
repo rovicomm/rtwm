@@ -8,11 +8,10 @@ pub mod fetch;
 pub mod render;
 pub mod window;
 
+use crate::draw::Rgba;
+
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-
-// Make Rgba publicly available for usage modules
-pub use crate::draw::Rgba;
 
 /// Raw response from Anthropic's OAuth usage endpoint.
 #[derive(Debug, Deserialize)]

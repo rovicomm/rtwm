@@ -256,22 +256,22 @@ pub fn draw_celebration(canvas: &mut Canvas) {
         Rgba([0.0, 0.9, 0.3, 1.0]),
     );
 
-    // Add some confetti-like sparkles
+    // Add some confetti-like sparkles using hardcoded values
+    let sparkle_colors = [
+        [1.0, 0.0, 0.0, 1.0], // Red
+        [0.0, 1.0, 0.0, 1.0], // Green
+        [0.0, 0.0, 1.0, 1.0], // Blue
+        [1.0, 1.0, 0.0, 1.0], // Yellow
+        [1.0, 0.5, 1.0, 1.0], // Purple
+    ];
+
     for i in 0..20 {
         let angle = (i * 18.0 * std::f32::consts::PI / 180.0) as f32;
         let dist = 40.0 + ((i % 5) as f32 * 10.0);
         let px = ((cx + dist * angle.cos()).floor() as i32).clamp(0, canvas.w - 1);
         let py = ((cy + dist * angle.sin()).floor() as i32).clamp(0, canvas.h - 1);
 
-        let colors = [
-            Rgba([1.0, 0.0, 0.0, 1.0]), // Red
-            Rgba([0.0, 1.0, 0.0, 1.0]), // Green
-            Rgba([0.0, 0.0, 1.0, 1.0]), // Blue
-            Rgba([1.0, 1.0, 0.0, 1.0]), // Yellow
-            Rgba([1.0, 0.5, 1.0, 1.0]), // Purple
-        ];
-
-        let color = colors[i % colors.len()];
+        let color = sparkle_colors[i % sparkle_colors.len()];
         canvas.blend(px, py, color, 0.8);
     }
 }
