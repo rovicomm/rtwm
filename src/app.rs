@@ -21,23 +21,25 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MB_ICONWARNING, MB_OK,
-    MB_SETFOREGROUND, MSG, WH_KEYBOARD_LL, FindWindowW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_COPYDATA, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
-    WS_EX_TOOLWINDOW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetMessageW, KillTimer, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG,
+    SMTO_ABORTIFHUNG, WH_KEYBOARD_LL, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
 };
 
 use crate::bar::Bar;
-use crate::highlight::Highlight;
 use crate::config::{self, Config};
+use crate::highlight::Highlight;
 use crate::keys::{
-    digit_for_vk, layer_index_for_digit, parse_command, Command, Hotkey, Screen, MOD_ALT, MOD_CTRL, MOD_SHIFT,
-    MOD_WIN,
+    digit_for_vk, layer_index_for_digit, parse_command, Command, Hotkey, Screen, MOD_ALT, MOD_CTRL,
+    MOD_SHIFT, MOD_WIN,
 };
 use crate::log;
 use crate::pinned::Pin;
@@ -202,19 +204,33 @@ fn current_mods() -> u8 {
 }
 
 fn layer_command(cmd: Command) -> bool {
-    matches!(cmd, Command::FocusWorkspace(_) | Command::MoveToWorkspace(_))
+    matches!(
+        cmd,
+        Command::FocusWorkspace(_) | Command::MoveToWorkspace(_)
+    )
 }
 
 /// The command a chord stands for. With `alt_picks_screen`, a layer key acts
 /// on the primary monitor and the same chord with Ctrl added acts on the
 /// second one. A chord bound with Ctrl in the config is taken as written.
-fn resolve_chord(map: &HashMap<Hotkey, Command>, alt_picks_screen: bool, mods: u8, vk: u32) -> Option<Command> {
+fn resolve_chord(
+    map: &HashMap<Hotkey, Command>,
+    alt_picks_screen: bool,
+    mods: u8,
+    vk: u32,
+) -> Option<Command> {
     let mut found = map.get(&Hotkey { mods, vk }).copied();
     if alt_picks_screen && mods & MOD_ALT != 0 {
         let screen = if mods & MOD_CTRL == 0 {
             Some(Screen::Primary)
         } else if found.is_none() {
-            found = map.get(&Hotkey { mods: mods & !MOD_CTRL, vk }).copied().filter(|c| layer_command(*c));
+            found = map
+                .get(&Hotkey {
+                    mods: mods & !MOD_CTRL,
+                    vk,
+                })
+                .copied()
+                .filter(|c| layer_command(*c));
             Some(Screen::Secondary)
         } else {
             None
@@ -238,11 +254,18 @@ fn send_mask_key() {
     let key = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(VK_MASK), dwFlags: flags, ..Default::default() },
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(VK_MASK),
+                dwFlags: flags,
+                ..Default::default()
+            },
         },
     };
     unsafe {
-        SendInput(&[key(Default::default()), key(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
+        SendInput(
+            &[key(Default::default()), key(KEYEVENTF_KEYUP)],
+            std::mem::size_of::<INPUT>() as i32,
+        );
     }
 }
 
@@ -260,7 +283,9 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     let vk = kb.vkCode;
     let down = wp.0 as u32 == WM_KEYDOWN || wp.0 as u32 == WM_SYSKEYDOWN;
     let swallow = KEYS.with(|k| {
-        let Ok(mut k) = k.try_borrow_mut() else { return false };
+        let Ok(mut k) = k.try_borrow_mut() else {
+            return false;
+        };
         if !down {
             return k.swallowed.remove(&vk);
         }
@@ -343,7 +368,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // message, so only queue the command here.
             let cds = &*(lp.0 as *const COPYDATASTRUCT);
             if cds.dwData == COPYDATA_COMMAND && !cds.lpData.is_null() && cds.cbData < 1024 {
-                let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+                let bytes =
+                    std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                 if let Ok(text) = std::str::from_utf8(bytes) {
                     if let Ok(cmd) = parse_command(text) {
                         push(Msg::Command(cmd));
@@ -408,10 +434,18 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// Process everything the hooks queued.
 fn drain() {
     loop {
-        let Some(msg) = QUEUE.with(|q| q.borrow_mut().pop_front()) else { break };
+        let Some(msg) = QUEUE.with(|q| q.borrow_mut().pop_front()) else {
+            break;
+        };
         let outcome = with_app(|app| match msg {
             Msg::Event(ev) => {
-                let layout = |app: &App| app.wm.monitors.iter().map(|m| m.info.clone()).collect::<Vec<_>>();
+                let layout = |app: &App| {
+                    app.wm
+                        .monitors
+                        .iter()
+                        .map(|m| m.info.clone())
+                        .collect::<Vec<_>>()
+                };
                 let before = (ev == Event::DisplayChanged).then(|| layout(app));
                 app.wm.handle_event(&mut app.sys, ev);
                 if let Some(before) = before {
@@ -421,7 +455,10 @@ fn drain() {
                             .iter()
                             .map(|m| {
                                 let primary = if m.primary { " primary" } else { "" };
-                                format!("{} {}x{} at ({},{}){primary}", m.device, m.rect.w, m.rect.h, m.rect.x, m.rect.y)
+                                format!(
+                                    "{} {}x{} at ({},{}){primary}",
+                                    m.device, m.rect.w, m.rect.h, m.rect.x, m.rect.y
+                                )
                             })
                             .collect();
                         log!("display changed: {}", list.join(", "));
@@ -466,10 +503,23 @@ fn after_dispatch() {
 impl App {
     fn refresh_bar(&mut self) {
         let fg = platform::foreground();
-        let shell = fg == 0 || matches!(platform::class_name(fg).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd");
-        let fg_frame = if shell { None } else { platform::frame_rect(fg) };
+        let shell = fg == 0
+            || matches!(
+                platform::class_name(fg).as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd"
+            );
+        let fg_frame = if shell {
+            None
+        } else {
+            platform::frame_rect(fg)
+        };
         for (device, bar) in &mut self.bars {
-            let Some(mon) = self.wm.monitors.iter().position(|m| m.info.device == *device) else {
+            let Some(mon) = self
+                .wm
+                .monitors
+                .iter()
+                .position(|m| m.info.device == *device)
+            else {
                 bar.hide();
                 continue;
             };
@@ -477,8 +527,9 @@ impl App {
             bar.set_monitor(info);
             // Step aside for a fullscreen window on the bar's monitor.
             let r = info.rect;
-            let fullscreen =
-                fg_frame.is_some_and(|f| f.x <= r.x && f.y <= r.y && f.right() >= r.right() && f.bottom() >= r.bottom());
+            let fullscreen = fg_frame.is_some_and(|f| {
+                f.x <= r.x && f.y <= r.y && f.right() >= r.right() && f.bottom() >= r.bottom()
+            });
             if fullscreen {
                 bar.hide();
             } else {
@@ -495,7 +546,9 @@ impl App {
     /// Outline the focused window, if it is one winmgr manages and it is
     /// actually in front and not maximized or fullscreen.
     fn refresh_highlight(&mut self) {
-        let Some(hl) = self.highlight.as_mut() else { return };
+        let Some(hl) = self.highlight.as_mut() else {
+            return;
+        };
         let wm = &self.wm;
         let target = wm.focused.and_then(|win| {
             let w = wm.windows.get(&win)?;
@@ -546,7 +599,10 @@ fn bar_clicked(bar: isize, layer: usize) {
     // The click acts on the monitor whose bar it was.
     let mon = with_app(|app| {
         let device = &app.bars.iter().find(|(_, b)| b.id() == bar)?.0;
-        app.wm.monitors.iter().position(|m| m.info.device == *device)
+        app.wm
+            .monitors
+            .iter()
+            .position(|m| m.info.device == *device)
     })
     .flatten();
     let Some(mon) = mon else { return };
@@ -592,7 +648,10 @@ fn refresh_pins() {
                 let before = app.wm.router.pin_count();
                 app.wm.router.set_pins(&pins);
                 if app.wm.router.pin_count() != before {
-                    log!("taskbar: {} pinned apps mapped to layers", app.wm.router.pin_count());
+                    log!(
+                        "taskbar: {} pinned apps mapped to layers",
+                        app.wm.router.pin_count()
+                    );
                 }
             });
         }
@@ -603,12 +662,19 @@ fn refresh_pins() {
 fn message_box(text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        MessageBoxW(None, PCWSTR(wide.as_ptr()), w!("winmgr"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        MessageBoxW(
+            None,
+            PCWSTR(wide.as_ptr()),
+            w!("winmgr"),
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
+        );
     }
 }
 
 fn reload() {
-    let Some(path) = with_app(|app| app.config_path.clone()) else { return };
+    let Some(path) = with_app(|app| app.config_path.clone()) else {
+        return;
+    };
     match Config::load(&path) {
         Ok(cfg) => {
             apply_config_side_effects(&cfg);
@@ -622,7 +688,9 @@ fn reload() {
         }
         Err(e) => {
             log!("configuration error, keeping the previous settings: {e}");
-            message_box(&format!("The configuration has an error and was not applied:\n\n{e}"));
+            message_box(&format!(
+                "The configuration has an error and was not applied:\n\n{e}"
+            ));
         }
     }
 }
@@ -652,16 +720,23 @@ fn shutdown() {
 pub fn run(opts: Options) -> Result<(), String> {
     unsafe {
         // One instance only: two would fight over every window.
-        let _mutex = CreateMutexW(None, false, w!("Local\\winmgr-instance")).map_err(|e| e.to_string())?;
+        let _mutex =
+            CreateMutexW(None, false, w!("Local\\winmgr-instance")).map_err(|e| e.to_string())?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Err("winmgr is already running".into());
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        ACCEPT_INJECTED.store(std::env::var_os("WINMGR_ACCEPT_INJECTED").is_some(), Ordering::Relaxed);
+        ACCEPT_INJECTED.store(
+            std::env::var_os("WINMGR_ACCEPT_INJECTED").is_some(),
+            Ordering::Relaxed,
+        );
 
         // Configuration.
         match config::ensure_exists(&opts.config_path) {
-            Ok(true) => log!("wrote default configuration to {}", opts.config_path.display()),
+            Ok(true) => log!(
+                "wrote default configuration to {}",
+                opts.config_path.display()
+            ),
             Ok(false) => {}
             Err(e) => log!("could not write the default configuration: {e}"),
         }
@@ -669,7 +744,9 @@ pub fn run(opts: Options) -> Result<(), String> {
             Ok(c) => c,
             Err(e) => {
                 log!("configuration error, using defaults: {e}");
-                message_box(&format!("The configuration has an error; winmgr is using defaults:\n\n{e}"));
+                message_box(&format!(
+                    "The configuration has an error; winmgr is using defaults:\n\n{e}"
+                ));
                 Config::default()
             }
         };
@@ -678,7 +755,12 @@ pub fn run(opts: Options) -> Result<(), String> {
         // Hidden main window: receives wake-ups, timers and display changes.
         let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
         let class = w!("winmgr_msg");
-        let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst.into(),
+            lpszClassName: class,
+            ..Default::default()
+        };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
@@ -717,7 +799,10 @@ pub fn run(opts: Options) -> Result<(), String> {
                 Ok(list) => {
                     let pins: Vec<Pin> = list.into_iter().map(|(_, p)| p).collect();
                     wm.router.set_pins(&pins);
-                    log!("taskbar: {} pinned apps mapped to layers", wm.router.pin_count());
+                    log!(
+                        "taskbar: {} pinned apps mapped to layers",
+                        wm.router.pin_count()
+                    );
                 }
                 Err(e) => log!("taskbar could not be read ({e}); Win+number routing still works"),
             }
@@ -729,7 +814,14 @@ pub fn run(opts: Options) -> Result<(), String> {
             wm.windows.len(),
             wm.windows.values().filter(|w| !w.floating).count()
         );
-        let mut app = App { wm, sys, bars: Vec::new(), highlight: None, config_path: opts.config_path, no_bar: opts.no_bar };
+        let mut app = App {
+            wm,
+            sys,
+            bars: Vec::new(),
+            highlight: None,
+            config_path: opts.config_path,
+            no_bar: opts.no_bar,
+        };
         app.make_bars();
         app.make_highlight();
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -746,9 +838,12 @@ pub fn run(opts: Options) -> Result<(), String> {
             (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         ];
-        let event_hooks: Vec<HWINEVENTHOOK> =
-            ranges.iter().map(|(lo, hi)| SetWinEventHook(*lo, *hi, None, Some(win_event), 0, 0, flags)).collect();
-        let kb_hook: Option<HHOOK> = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), Some(hinst.into()), 0).ok();
+        let event_hooks: Vec<HWINEVENTHOOK> = ranges
+            .iter()
+            .map(|(lo, hi)| SetWinEventHook(*lo, *hi, None, Some(win_event), 0, 0, flags))
+            .collect();
+        let kb_hook: Option<HHOOK> =
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), Some(hinst.into()), 0).ok();
         if kb_hook.is_none() {
             log!("could not install the keyboard hook; hotkeys are disabled");
         }
@@ -778,7 +873,8 @@ pub fn run(opts: Options) -> Result<(), String> {
 pub fn send_command(text: &str) -> Result<(), String> {
     parse_command(text)?;
     unsafe {
-        let hwnd = FindWindowW(w!("winmgr_msg"), PCWSTR::null()).map_err(|_| "winmgr is not running".to_string())?;
+        let hwnd = FindWindowW(w!("winmgr_msg"), PCWSTR::null())
+            .map_err(|_| "winmgr is not running".to_string())?;
         let cds = COPYDATASTRUCT {
             dwData: COPYDATA_COMMAND,
             cbData: text.len() as u32,
@@ -808,8 +904,8 @@ pub fn send_command(text: &str) -> Result<(), String> {
 /// apps). `dialog` adds an owned, fixed-size prompt on top of it.
 pub fn test_window(title: &str, x: i32, y: i32, dialog: bool, activate: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        ShowWindow, CW_USEDEFAULT, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WS_CAPTION, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU,
-        WS_VISIBLE,
+        ShowWindow, CW_USEDEFAULT, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WS_CAPTION,
+        WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_VISIBLE,
     };
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if msg == WM_DESTROY {
@@ -819,7 +915,9 @@ pub fn test_window(title: &str, x: i32, y: i32, dialog: bool, activate: bool) {
         DefWindowProcW(hwnd, msg, wp, lp)
     }
     unsafe {
-        let Ok(hinst) = GetModuleHandleW(None) else { return };
+        let Ok(hinst) = GetModuleHandleW(None) else {
+            return;
+        };
         let class = w!("winmgr_test");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
@@ -848,9 +946,19 @@ pub fn test_window(title: &str, x: i32, y: i32, dialog: bool, activate: bool) {
             return;
         };
         // Real apps take focus when they open; `activate` imitates that.
-        let _ = ShowWindow(main, if activate { SW_SHOWNORMAL } else { SW_SHOWNOACTIVATE });
+        let _ = ShowWindow(
+            main,
+            if activate {
+                SW_SHOWNORMAL
+            } else {
+                SW_SHOWNOACTIVATE
+            },
+        );
         if dialog {
-            let dtitle: Vec<u16> = format!("{title} prompt").encode_utf16().chain(std::iter::once(0)).collect();
+            let dtitle: Vec<u16> = format!("{title} prompt")
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
             let _ = CreateWindowExW(
                 Default::default(),
                 class,
@@ -881,11 +989,41 @@ mod tests {
 
     fn map() -> HashMap<Hotkey, Command> {
         let mut m = HashMap::new();
-        m.insert(Hotkey { mods: MOD_ALT, vk: 0x32 }, Command::FocusWorkspace(1));
-        m.insert(Hotkey { mods: MOD_ALT | MOD_SHIFT, vk: 0x32 }, Command::MoveToWorkspace(1));
-        m.insert(Hotkey { mods: MOD_ALT, vk: 0x4C }, Command::Close);
-        m.insert(Hotkey { mods: MOD_ALT | MOD_CTRL, vk: 0x4C }, Command::Retile);
-        m.insert(Hotkey { mods: MOD_ALT | MOD_CTRL, vk: 0x33 }, Command::FocusWorkspace(7));
+        m.insert(
+            Hotkey {
+                mods: MOD_ALT,
+                vk: 0x32,
+            },
+            Command::FocusWorkspace(1),
+        );
+        m.insert(
+            Hotkey {
+                mods: MOD_ALT | MOD_SHIFT,
+                vk: 0x32,
+            },
+            Command::MoveToWorkspace(1),
+        );
+        m.insert(
+            Hotkey {
+                mods: MOD_ALT,
+                vk: 0x4C,
+            },
+            Command::Close,
+        );
+        m.insert(
+            Hotkey {
+                mods: MOD_ALT | MOD_CTRL,
+                vk: 0x4C,
+            },
+            Command::Retile,
+        );
+        m.insert(
+            Hotkey {
+                mods: MOD_ALT | MOD_CTRL,
+                vk: 0x33,
+            },
+            Command::FocusWorkspace(7),
+        );
         m
     }
 
@@ -893,10 +1031,22 @@ mod tests {
     fn layer_keys_name_the_screen() {
         let m = map();
         let (ctrl, shift) = (MOD_ALT | MOD_CTRL, MOD_ALT | MOD_SHIFT);
-        assert_eq!(resolve_chord(&m, true, MOD_ALT, 0x32), Some(Command::FocusLayerOn(Screen::Primary, 1)));
-        assert_eq!(resolve_chord(&m, true, shift, 0x32), Some(Command::MoveToLayerOn(Screen::Primary, 1)));
-        assert_eq!(resolve_chord(&m, true, ctrl, 0x32), Some(Command::FocusLayerOn(Screen::Secondary, 1)));
-        assert_eq!(resolve_chord(&m, true, ctrl | MOD_SHIFT, 0x32), Some(Command::MoveToLayerOn(Screen::Secondary, 1)));
+        assert_eq!(
+            resolve_chord(&m, true, MOD_ALT, 0x32),
+            Some(Command::FocusLayerOn(Screen::Primary, 1))
+        );
+        assert_eq!(
+            resolve_chord(&m, true, shift, 0x32),
+            Some(Command::MoveToLayerOn(Screen::Primary, 1))
+        );
+        assert_eq!(
+            resolve_chord(&m, true, ctrl, 0x32),
+            Some(Command::FocusLayerOn(Screen::Secondary, 1))
+        );
+        assert_eq!(
+            resolve_chord(&m, true, ctrl | MOD_SHIFT, 0x32),
+            Some(Command::MoveToLayerOn(Screen::Secondary, 1))
+        );
     }
 
     #[test]
@@ -904,16 +1054,25 @@ mod tests {
         let m = map();
         // Ctrl only stands for the second screen on layer keys.
         assert_eq!(resolve_chord(&m, true, MOD_ALT, 0x4C), Some(Command::Close));
-        assert_eq!(resolve_chord(&m, true, MOD_ALT | MOD_CTRL, 0x4C), Some(Command::Retile));
+        assert_eq!(
+            resolve_chord(&m, true, MOD_ALT | MOD_CTRL, 0x4C),
+            Some(Command::Retile)
+        );
         assert_eq!(resolve_chord(&m, true, MOD_ALT | MOD_CTRL, 0x57), None);
         // A layer key bound with Ctrl in the config keeps its meaning.
-        assert_eq!(resolve_chord(&m, true, MOD_ALT | MOD_CTRL, 0x33), Some(Command::FocusWorkspace(7)));
+        assert_eq!(
+            resolve_chord(&m, true, MOD_ALT | MOD_CTRL, 0x33),
+            Some(Command::FocusWorkspace(7))
+        );
     }
 
     #[test]
     fn without_alt_picks_screen_nothing_is_translated() {
         let m = map();
-        assert_eq!(resolve_chord(&m, false, MOD_ALT, 0x32), Some(Command::FocusWorkspace(1)));
+        assert_eq!(
+            resolve_chord(&m, false, MOD_ALT, 0x32),
+            Some(Command::FocusWorkspace(1))
+        );
         assert_eq!(resolve_chord(&m, false, MOD_ALT | MOD_CTRL, 0x32), None);
     }
 }

@@ -41,7 +41,12 @@ impl Rect {
     }
 
     pub fn from_ltrb(l: i32, t: i32, r: i32, b: i32) -> Self {
-        Self { x: l, y: t, w: r - l, h: b - t }
+        Self {
+            x: l,
+            y: t,
+            w: r - l,
+            h: b - t,
+        }
     }
 
     pub fn right(&self) -> i32 {
@@ -72,12 +77,22 @@ impl Rect {
     pub fn shrink_ltrb(&self, l: i32, t: i32, r: i32, b: i32) -> Rect {
         let w = (self.w - l - r).max(0);
         let h = (self.h - t - b).max(0);
-        Rect { x: self.x + l, y: self.y + t, w, h }
+        Rect {
+            x: self.x + l,
+            y: self.y + t,
+            w,
+            h,
+        }
     }
 
     /// Grow by per-side amounts (used to compensate invisible window borders).
     pub fn expand_ltrb(&self, l: i32, t: i32, r: i32, b: i32) -> Rect {
-        Rect { x: self.x - l, y: self.y - t, w: self.w + l + r, h: self.h + t + b }
+        Rect {
+            x: self.x - l,
+            y: self.y - t,
+            w: self.w + l + r,
+            h: self.h + t + b,
+        }
     }
 
     /// Split into two along `dir` at `ratio` (fraction given to the first part),

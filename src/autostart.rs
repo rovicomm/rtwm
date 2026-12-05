@@ -2,7 +2,8 @@
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_SET_VALUE, REG_SZ,
 };
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -25,7 +26,11 @@ pub fn install() -> Result<String, String> {
     let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = unsafe { std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2) };
     let key = open()?;
-    let result = unsafe { RegSetValueExW(key, VALUE, None, REG_SZ, Some(bytes)).ok().map_err(|e| e.to_string()) };
+    let result = unsafe {
+        RegSetValueExW(key, VALUE, None, REG_SZ, Some(bytes))
+            .ok()
+            .map_err(|e| e.to_string())
+    };
     unsafe {
         let _ = RegCloseKey(key);
     }

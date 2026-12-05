@@ -10,7 +10,9 @@ static FILE: Mutex<Option<File>> = Mutex::new(None);
 const MAX_SIZE: u64 = 1024 * 1024;
 
 pub fn path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     base.join("winmgr").join("winmgr.log")
 }
 
@@ -20,8 +22,16 @@ pub fn init() {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let too_big = std::fs::metadata(&path).map(|m| m.len() > MAX_SIZE).unwrap_or(false);
-    let file = OpenOptions::new().create(true).append(!too_big).write(true).truncate(too_big).open(&path).ok();
+    let too_big = std::fs::metadata(&path)
+        .map(|m| m.len() > MAX_SIZE)
+        .unwrap_or(false);
+    let file = OpenOptions::new()
+        .create(true)
+        .append(!too_big)
+        .write(true)
+        .truncate(too_big)
+        .open(&path)
+        .ok();
     *FILE.lock().unwrap_or_else(|e| e.into_inner()) = file;
 }
 

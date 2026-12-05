@@ -105,4 +105,21 @@ route_existing = true    # at startup, also send already-open pinned apps to the
 #   alt+shift+t           retile    (re-adopt every window)
 #   alt+shift+r           reload
 #   alt+shift+e           exit      (restores all windows)
+
+[usage]
+# Enable the Claude usage meter window and bar display.
+enabled = false
+# Poll interval in milliseconds (minimum 30s due to API limits).
+poll_interval_ms = 120000
+# Burn rate (%/hour) threshold that triggers fire animation.
+fire_rate = 40
+# Time window (seconds) over which burn rate is measured.
+fire_window_seconds = 600
+# Seconds to show celebration GIF when a window resets.
+reset_celebration_seconds = 6
+# Size of the desktop usage window in pixels.
+window_size = 240
+# Window title text.
+window_title = "Claude Usage"
+
 [keybindings]

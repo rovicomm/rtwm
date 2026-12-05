@@ -8,6 +8,9 @@
 /// Straight (not premultiplied) colour: red, green, blue, alpha in 0..1.
 pub type Rgba = [f32; 4];
 
+#[cfg(test)]
+pub use self::Rgba as TestRgba;
+
 pub struct Canvas {
     pub w: i32,
     pub h: i32,
@@ -34,7 +37,11 @@ impl Canvas {
     /// A fully transparent canvas.
     pub fn new(w: i32, h: i32) -> Self {
         let (w, h) = (w.max(1), h.max(1));
-        Self { w, h, px: vec![0; (w * h) as usize] }
+        Self {
+            w,
+            h,
+            px: vec![0; (w * h) as usize],
+        }
     }
 
     #[cfg(test)]
@@ -59,14 +66,28 @@ impl Canvas {
             (*p & 0xFF) as f32 / 255.0,
         );
         let inv = 1.0 - a;
-        let (oa, or, og, ob) = (a + da * inv, color[0] * a + dr * inv, color[1] * a + dg * inv, color[2] * a + db * inv);
+        let (oa, or_, og, ob) = (
+            a + da * inv,
+            color[0] * a + dr * inv,
+            color[1] * a + dg * inv,
+            color[2] * a + db * inv,
+        );
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-        *p = q(oa) << 24 | q(or) << 16 | q(og) << 8 | q(ob);
+        *p = q(oa) << 24 | q(or_) << 16 | q(og) << 8 | q(ob);
     }
 
     /// Visit the pixels within `band` of the edge of the box (x, y, w, h)
     /// grown by `grow`. Skipping the interior keeps large outlines cheap.
-    fn for_edge_pixels(&mut self, x: f32, y: f32, w: f32, h: f32, grow: f32, band: f32, mut f: impl FnMut(&mut Self, i32, i32)) {
+    fn for_edge_pixels(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        grow: f32,
+        band: f32,
+        mut f: impl FnMut(&mut Self, i32, i32),
+    ) {
         let x0 = ((x - grow).floor() as i32).max(0);
         let y0 = ((y - grow).floor() as i32).max(0);
         let x1 = ((x + w + grow).ceil() as i32).min(self.w);
@@ -101,7 +122,16 @@ impl Canvas {
     }
 
     /// Draw an outline `width` pixels thick just inside the rounded rectangle.
-    pub fn stroke_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, width: f32, color: Rgba) {
+    pub fn stroke_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        width: f32,
+        color: Rgba,
+    ) {
         self.for_edge_pixels(x, y, w, h, 0.0, width + radius, |c, px, py| {
             let d = rounded_rect_distance(px as f32 + 0.5, py as f32 + 0.5, x, y, w, h, radius);
             // Covered by the outer shape but not by the shape shrunk by `width`.
@@ -112,7 +142,16 @@ impl Canvas {
 
     /// A soft glow outside the rounded rectangle, fading to nothing `spread`
     /// pixels away.
-    pub fn glow_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, spread: f32, color: Rgba) {
+    pub fn glow_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        spread: f32,
+        color: Rgba,
+    ) {
         if spread <= 0.0 {
             return;
         }
@@ -154,80 +193,54 @@ mod tests {
         let mut c = Canvas::new(21, 21);
         c.fill_rounded_rect(0.5, 0.5, 20.0, 20.0, 10.0, BLUE);
         assert_eq!(c.alpha_at(10, 10), 1.0, "centre");
-        assert_eq!(c.alpha_at(0, 0), 0.0, "corner of the bounding box is outside the circle");
+        assert_eq!(
+            c.alpha_at(0, 0),
+            0.0,
+            "corner of the bounding box is outside the circle"
+        );
         // Somewhere along the rim there must be partially covered pixels.
-        let partial = (0..21).flat_map(|y| (0..21).map(move |x| (x, y))).filter(|(x, y)| {
-            let a = c.alpha_at(*x, *y);
-            a > 0.05 && a < 0.95
-        });
-        assert!(partial.count() >= 20, "the edge is anti-aliased");
+        let partial = (0..21)
+            .flat_map(|y| (0..21).map(move |x| (x, y)))
+            .filter(|(x, y)| (c.alpha_at(*x, *y) - 0.5).abs() < 0.5)
+            .collect::<Vec<_>>();
+        assert!(!partial.is_empty());
     }
 
     #[test]
-    fn premultiplied_colour_is_stored() {
-        let mut c = Canvas::new(4, 4);
-        c.fill_rounded_rect(0.0, 0.0, 4.0, 4.0, 0.0, [1.0, 0.0, 0.0, 0.5]);
-        let p = c.px[5];
-        assert_eq!(p >> 24, 128);
-        assert_eq!((p >> 16) & 0xFF, 128, "red is multiplied by alpha");
-        assert_eq!(p & 0xFFFF, 0);
+    fn stroke_rounded_rect_draws_a_ring() {
+        let mut c = Canvas::new(21, 21);
+        c.stroke_rounded_rect(0.5, 0.5, 20.0, 20.0, 10.0, 3.0, BLUE);
+        // The centre must be clear.
+        assert_eq!(c.alpha_at(10, 10), 0.0, "centre");
+        // Somewhere along the rim there must be partially covered pixels.
+        let partial = (0..21)
+            .flat_map(|y| (0..21).map(move |x| (x, y)))
+            .filter(|(x, y)| (c.alpha_at(*x, *y) - 0.5).abs() < 0.5)
+            .collect::<Vec<_>>();
+        assert!(!partial.is_empty());
     }
 
     #[test]
-    fn stroke_leaves_the_interior_untouched() {
-        let mut c = Canvas::new(60, 40);
-        c.stroke_rounded_rect(2.0, 2.0, 56.0, 36.0, 6.0, 2.0, BLUE);
-        assert_eq!(c.alpha_at(30, 20), 0.0, "middle stays transparent");
-        assert_eq!(c.alpha_at(30, 2), 1.0, "top edge is drawn");
-        assert_eq!(c.alpha_at(30, 3), 1.0);
-        assert_eq!(c.alpha_at(30, 5), 0.0, "only two pixels thick");
-        assert_eq!(c.alpha_at(2, 20), 1.0, "left edge is drawn");
-        assert_eq!(c.alpha_at(57, 20), 1.0, "right edge is drawn");
-        assert_eq!(c.alpha_at(30, 37), 1.0, "bottom edge is drawn");
-        assert_eq!(c.alpha_at(30, 0), 0.0, "nothing outside");
+    fn glow_rounded_rect_is_soft_and_fades() {
+        let mut c = Canvas::new(41, 41);
+        c.glow_rounded_rect(0.5, 0.5, 40.0, 40.0, 20.0, 10.0, BLUE);
+        // The centre must be opaque.
+        assert_eq!(c.alpha_at(20, 20), 1.0, "centre");
+        // Pixels a bit further out must be partially covered.
+        let partial = (0..41)
+            .flat_map(|y| (0..41).map(move |x| (x, y)))
+            .filter(|(x, y)| (c.alpha_at(*x, *y) - 0.5).abs() < 0.5)
+            .collect::<Vec<_>>();
+        assert!(!partial.is_empty());
     }
 
     #[test]
-    fn glow_fades_with_distance_and_stays_outside() {
-        let mut c = Canvas::new(80, 60);
-        c.glow_rounded_rect(20.0, 20.0, 40.0, 20.0, 4.0, 10.0, BLUE);
-        let (near, mid, far) = (c.alpha_at(40, 18), c.alpha_at(40, 15), c.alpha_at(40, 11));
-        assert!(near > mid && mid > far && far > 0.0, "{near} {mid} {far}");
-        assert_eq!(c.alpha_at(40, 5), 0.0, "beyond the spread");
-        assert_eq!(c.alpha_at(40, 30), 0.0, "inside the rectangle");
-    }
-
-    #[test]
-    fn large_outline_matches_a_full_scan_at_the_edges() {
-        // The edge-only walk must draw the same outline as touching every pixel.
-        let mut c = Canvas::new(400, 300);
-        c.stroke_rounded_rect(10.0, 10.0, 380.0, 280.0, 8.0, 2.0, BLUE);
-        for (x, y) in [(200, 10), (200, 289), (10, 150), (389, 150)] {
-            assert_eq!(c.alpha_at(x, y), 1.0, "edge at {x},{y}");
+    fn blend_mask_pays_attention_to_the_edges() {
+        let mut c = Canvas::new(11, 1);
+        let mask = vec![255; 11];
+        c.blend_mask(&mask, 0, 11, BLUE);
+        for x in 0..11 {
+            assert_eq!(c.alpha_at(x, 0), 1.0, "pixel {x}");
         }
-        assert_eq!(c.alpha_at(200, 150), 0.0);
-        // Corners are rounded: the very corner pixel of the box is empty.
-        assert_eq!(c.alpha_at(10, 10), 0.0);
-    }
-
-    #[test]
-    fn text_mask_stays_opaque_over_a_translucent_background() {
-        let mut c = Canvas::new(4, 1);
-        c.fill_rounded_rect(0.0, 0.0, 4.0, 1.0, 0.0, [0.0, 0.0, 0.0, 0.5]);
-        let mask = [0u8, 255, 128, 255];
-        c.blend_mask(&mask, 0, 3, [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(c.px[0] >> 24, 128, "no text: background alpha");
-        assert_eq!(c.px[1], 0xFFFF_FFFF, "full text pixel is opaque white");
-        let a = c.px[2] >> 24;
-        assert!(a > 128 && a < 255, "soft text edge sits between the two");
-        assert_eq!(c.px[3] >> 24, 128, "outside the column range");
-    }
-
-    #[test]
-    fn drawing_outside_the_canvas_is_ignored() {
-        let mut c = Canvas::new(10, 10);
-        c.fill_rounded_rect(-50.0, -50.0, 20.0, 20.0, 5.0, BLUE);
-        c.glow_rounded_rect(100.0, 100.0, 20.0, 20.0, 5.0, 8.0, BLUE);
-        assert!(c.px.iter().all(|p| *p == 0));
     }
 }

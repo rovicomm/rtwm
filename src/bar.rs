@@ -14,16 +14,17 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW, GdiFlush,
-    GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, HDC, HFONT, HGDIOBJ, TRANSPARENT,
+    GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
+    ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, HGDIOBJ, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, RegisterClassW, SetTimer,
-    SetWindowPos, ShowWindow, UpdateLayeredWindow, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, RegisterClassW,
+    SetTimer, SetWindowPos, ShowWindow, UpdateLayeredWindow, HWND_TOPMOST, IDC_ARROW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONDOWN,
+    WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::config;
@@ -57,8 +58,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_LBUTTONDOWN => {
             let x = (lp.0 & 0xFFFF) as i16 as i32;
             let key = hwnd.0 as isize;
-            let hit = CHIPS
-                .with(|c| c.borrow().get(&key).and_then(|spans| spans.iter().position(|(l, r)| x >= *l && x < *r)));
+            let hit = CHIPS.with(|c| {
+                c.borrow()
+                    .get(&key)
+                    .and_then(|spans| spans.iter().position(|(l, r)| x >= *l && x < *r))
+            });
             if let Some(i) = hit {
                 if let Some(f) = ON_CLICK.with(|f| *f.borrow()) {
                     f(key, i);
@@ -105,13 +109,20 @@ impl Dib {
                 ..Default::default()
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let Ok(bitmap) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let Ok(bitmap) = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            else {
                 let _ = DeleteDC(dc);
                 return None;
             };
             let bitmap = HGDIOBJ(bitmap.0);
             let old = SelectObject(dc, bitmap);
-            Some(Dib { dc, bitmap, old, bits: bits as *mut u32, len: (w * h) as usize })
+            Some(Dib {
+                dc,
+                bitmap,
+                old,
+                bits: bits as *mut u32,
+                len: (w * h) as usize,
+            })
         }
     }
 
@@ -135,10 +146,15 @@ impl Drop for Dib {
 
 /// Show a premultiplied canvas in a layered window at a screen position.
 pub fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32) {
-    let Some(mut dib) = Dib::new(canvas.w, canvas.h) else { return };
+    let Some(mut dib) = Dib::new(canvas.w, canvas.h) else {
+        return;
+    };
     dib.pixels().copy_from_slice(&canvas.px);
     let pos = POINT { x, y };
-    let size = SIZE { cx: canvas.w, cy: canvas.h };
+    let size = SIZE {
+        cx: canvas.w,
+        cy: canvas.h,
+    };
     let src = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
@@ -216,7 +232,12 @@ fn make_font(face: &[u16], size: f32) -> HFONT {
 
 impl Bar {
     /// Create the bar of the given monitor.
-    pub fn create(cfg: &config::Bar, mon: &MonitorInfo, on_click: ClickFn, on_tick: fn()) -> Option<Bar> {
+    pub fn create(
+        cfg: &config::Bar,
+        mon: &MonitorInfo,
+        on_click: ClickFn,
+        on_tick: fn(),
+    ) -> Option<Bar> {
         let scale = scale_for(mon.dpi);
         let color = |s: &str| config::parse_color(s).unwrap_or([1.0, 1.0, 1.0, 1.0]);
         unsafe {
@@ -311,7 +332,12 @@ impl Bar {
     /// Redraw if the layers or the clock text changed.
     pub fn update(&mut self, states: [LayerState; TOTAL_LAYERS]) {
         let text = self.clock_text();
-        if self.last.as_ref().is_some_and(|(t, s)| *t == text && *s == states) && self.visible {
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|(t, s)| *t == text && *s == states)
+            && self.visible
+        {
             return;
         }
         self.paint(&text, &states);
@@ -338,7 +364,15 @@ impl Bar {
     pub fn raise(&self) {
         if self.visible {
             unsafe {
-                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
             }
         }
     }
@@ -349,15 +383,18 @@ impl Bar {
         let chip = h - (4.0 * self.scale).round() as i32; // chip is a circle this wide
         let chip_gap = (2.0 * self.scale).round() as i32;
         let sep = (h as f32 * 0.55).round() as i32; // space between chips and clock
-        // The stash layer's chip sits a little apart from the numbered ones.
+                                                    // The stash layer's chip sits a little apart from the numbered ones.
         let stash_gap = (6.0 * self.scale).round() as i32;
-        let chip_x = |i: usize| pad + i as i32 * (chip + chip_gap) + if i >= LAYERS { stash_gap } else { 0 };
+        let chip_x =
+            |i: usize| pad + i as i32 * (chip + chip_gap) + if i >= LAYERS { stash_gap } else { 0 };
         let chips_w = TOTAL_LAYERS as i32 * chip + (TOTAL_LAYERS as i32 - 1) * chip_gap + stash_gap;
         let top = (h - chip) / 2;
         let text16 = wide(text);
 
         // Measure the clock, then draw all text white-on-black into a mask.
-        let Some(mut probe) = Dib::new(1, 1) else { return };
+        let Some(mut probe) = Dib::new(1, 1) else {
+            return;
+        };
         let mut size = SIZE::default();
         unsafe {
             let old = SelectObject(probe.dc, HGDIOBJ(self.font.0));
@@ -366,7 +403,9 @@ impl Bar {
         }
         let _ = probe.pixels();
         let w = pad + chips_w + sep + size.cx + pad;
-        let Some(mut text_dib) = Dib::new(w, h) else { return };
+        let Some(mut text_dib) = Dib::new(w, h) else {
+            return;
+        };
         let clock_x = pad + chips_w + sep;
         unsafe {
             let dc = text_dib.dc;
@@ -376,15 +415,39 @@ impl Bar {
             for i in 0..TOTAL_LAYERS {
                 let x = chip_x(i);
                 let mut label = [layer_label(i) as u16];
-                let mut r = RECT { left: x, top, right: x + chip, bottom: top + chip };
-                DrawTextW(dc, &mut label, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                let mut r = RECT {
+                    left: x,
+                    top,
+                    right: x + chip,
+                    bottom: top + chip,
+                };
+                DrawTextW(
+                    dc,
+                    &mut label,
+                    &mut r,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
             }
             let mut buf = text16.clone();
-            let mut r = RECT { left: clock_x, top: 0, right: w, bottom: h };
-            DrawTextW(dc, &mut buf, &mut r, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            let mut r = RECT {
+                left: clock_x,
+                top: 0,
+                right: w,
+                bottom: h,
+            };
+            DrawTextW(
+                dc,
+                &mut buf,
+                &mut r,
+                DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
             SelectObject(dc, old);
         }
-        let mask: Vec<u8> = text_dib.pixels().iter().map(|p| ((*p >> 8) & 0xFF) as u8).collect();
+        let mask: Vec<u8> = text_dib
+            .pixels()
+            .iter()
+            .map(|p| ((*p >> 8) & 0xFF) as u8)
+            .collect();
 
         // Shapes.
         let mut canvas = Canvas::new(w, h);
@@ -411,7 +474,14 @@ impl Bar {
                 LayerState::Occupied => {
                     // A small dot under the digit marks layers that hold windows.
                     let dot = 3.0 * self.scale;
-                    canvas.fill_rounded_rect(xf + (cf - dot) / 2.0, hf - dot - 1.0, dot, dot, dot / 2.0, self.occupied);
+                    canvas.fill_rounded_rect(
+                        xf + (cf - dot) / 2.0,
+                        hf - dot - 1.0,
+                        dot,
+                        dot,
+                        dot / 2.0,
+                        self.occupied,
+                    );
                     self.fg
                 }
                 LayerState::Empty => self.empty,
@@ -420,7 +490,12 @@ impl Bar {
         }
         canvas.blend_mask(&mask, clock_x, w, self.fg);
 
-        present(self.hwnd, &canvas, self.work.x + (self.work.w - w) / 2, self.work.y + self.y_offset);
+        present(
+            self.hwnd,
+            &canvas,
+            self.work.x + (self.work.w - w) / 2,
+            self.work.y + self.y_offset,
+        );
         CHIPS.with(|c| c.borrow_mut().insert(self.id(), chip_spans));
     }
 }

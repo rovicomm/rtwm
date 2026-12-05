@@ -20,6 +20,7 @@ mod platform;
 mod taskbar;
 mod tray;
 mod tree;
+mod usage;
 mod wm;
 #[cfg(test)]
 mod wm_tests;
@@ -39,6 +40,8 @@ USAGE
   winmgr rescue                bring back windows stranded off-screen
   winmgr install-autostart     start winmgr when you sign in
   winmgr uninstall-autostart
+  winmgr usage fetch           fetch and print current Claude usage
+  winmgr usage auth            show authentication status
   winmgr config-path           print the configuration file location
   winmgr help
 
@@ -64,9 +67,12 @@ alt+shift+r reload, alt+shift+e exit.
 fn attach_console() {
     use windows::core::w;
     use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
-    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     use windows::Win32::System::Console::{
-        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+        STD_OUTPUT_HANDLE,
     };
     unsafe {
         if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
@@ -74,7 +80,10 @@ fn attach_console() {
         }
         for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             let current = GetStdHandle(which);
-            if current.as_ref().is_ok_and(|h| !h.is_invalid() && !h.0.is_null()) {
+            if current
+                .as_ref()
+                .is_ok_and(|h| !h.is_invalid() && !h.0.is_null())
+            {
                 continue;
             }
             if let Ok(con) = CreateFileW(
@@ -121,7 +130,9 @@ fn dump(all: bool) {
     println!("\nWINDOWS (topmost first)");
     let policy = Policy::default();
     for win in platform::top_level_windows() {
-        let Some(info) = platform::info(win) else { continue };
+        let Some(info) = platform::info(win) else {
+            continue;
+        };
         let verdict = classify(&info, &policy);
         if verdict.is_ignore() && !all {
             continue;
@@ -195,19 +206,28 @@ fn dump_taskbar(tree: bool) {
 }
 
 fn option_value(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    let command = args.first().filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("run");
+    let command = args
+        .first()
+        .filter(|a| !a.starts_with("--"))
+        .map(String::as_str)
+        .unwrap_or("run");
     attach_console();
 
     let code = match command {
         "run" => {
             let opts = app::Options {
-                config_path: option_value(&args, "--config").map(PathBuf::from).unwrap_or_else(config::default_path),
+                config_path: option_value(&args, "--config")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(config::default_path),
                 only_exe: option_value(&args, "--only"),
                 no_bar: has("--no-bar"),
             };
@@ -267,8 +287,89 @@ fn main() {
         "test-window" => {
             let title = args.get(1).cloned().unwrap_or_else(|| "winmgr test".into());
             let num = |i: usize, d: i32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
-            app::test_window(&title, num(2, 200), num(3, 200), has("--dialog"), has("--activate"));
+            app::test_window(
+                &title,
+                num(2, 200),
+                num(3, 200),
+                has("--dialog"),
+                has("--activate"),
+            );
             0
+        }
+        "usage" => {
+            let subcommand = args.get(1).map(String::as_str).unwrap_or("help");
+            match subcommand {
+                "fetch" => {
+                    // Fetch usage and print to stdout
+                    init_com();
+                    match crate::usage::auth::ensure_authenticated() {
+                        Ok(_) => {
+                            let fetcher = crate::usage::fetch::Fetcher::new().unwrap_or_else(|e| {
+                                eprintln!("Auth error: {}", e);
+                                std::process::exit(1);
+                            });
+                            match fetcher.fetch() {
+                                Ok(usage) => {
+                                    let now = chrono::Utc::now();
+                                    println!(
+                                        "5h session {:>5.1}%  resets {}",
+                                        usage.five_pct,
+                                        usage.format_reset_short(now)
+                                    );
+                                    println!(
+                                        "7d weekly  {:>5.1}%  resets {}",
+                                        usage.week_pct,
+                                        usage.format_reset_short(now)
+                                    );
+                                }
+                                Err(e) => {
+                                    eprintln!("Error: {}", e);
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("Auth error: {}", e);
+                            std::process::exit(1);
+                        }
+                    }
+                    0
+                }
+                "auth" => {
+                    // Show authentication status
+                    init_com();
+                    let status = crate::usage::auth::auth_status();
+                    println!("credentials: {}", status.credentials_path);
+                    println!("     source: {}", status.source);
+                    if let Some(secs) = status.expires_in {
+                        let dur = std::time::Duration::from_secs(secs);
+                        let h = dur.as_secs() / 3600;
+                        let m = (dur.as_secs() % 3600) / 60;
+                        println!(" expires in: {}h {}m", h, m);
+                    }
+                    println!();
+                    println!("To authenticate, run 'claude' once.");
+                    0
+                }
+                "enable" | "disable" => {
+                    // Placeholder for start/stop window (can be implemented later)
+                    println!("Usage meter {} is not yet available in CLI.", subcommand);
+                    println!("Enable usage meter by adding [usage] section to config.toml with enabled = true");
+                    0
+                }
+                "help" | "" => {
+                    println!("winmgr usage commands:");
+                    println!("  winmgr usage fetch    Fetch and print current Claude usage");
+                    println!("  winmgr usage auth     Show authentication status");
+                    println!("  winmgr usage enable   Enable the usage meter window (not yet implemented)");
+                    println!("  winmgr usage disable  Disable the usage meter window (not yet implemented)");
+                    0
+                }
+                other => {
+                    eprintln!("winmgr: unknown usage subcommand '{}'", other);
+                    1
+                }
+            }
         }
         "config-path" => {
             println!("{}", config::default_path().display());

@@ -134,7 +134,12 @@ pub struct Monitor {
 
 impl Monitor {
     fn new(info: MonitorInfo) -> Self {
-        Self { info, layers: vec![Layer::default(); TOTAL_LAYERS], active: 0, stash_shown: false }
+        Self {
+            info,
+            layers: vec![Layer::default(); TOTAL_LAYERS],
+            active: 0,
+            stash_shown: false,
+        }
     }
 }
 
@@ -218,7 +223,8 @@ impl Wm {
         let mut router = PinnedRouter::new(
             cfg.pinned.enabled,
             cfg.pinned.hint_timeout_ms,
-            cfg.route_mode().unwrap_or(crate::pinned::RouteMode::FirstWindow),
+            cfg.route_mode()
+                .unwrap_or(crate::pinned::RouteMode::FirstWindow),
         );
         router.set_overrides(cfg.pinned_overrides());
         let mut monitors: Vec<Monitor> = sys.monitors().into_iter().map(Monitor::new).collect();
@@ -258,12 +264,19 @@ impl Wm {
     // ----------------------------------------------------------------- queries
 
     pub fn primary(&self) -> usize {
-        self.monitors.iter().position(|m| m.info.primary).unwrap_or(0)
+        self.monitors
+            .iter()
+            .position(|m| m.info.primary)
+            .unwrap_or(0)
     }
 
     /// Monitor containing the point, else the nearest one.
     pub fn monitor_at(&self, (x, y): (i32, i32)) -> usize {
-        if let Some(i) = self.monitors.iter().position(|m| m.info.rect.contains(x, y)) {
+        if let Some(i) = self
+            .monitors
+            .iter()
+            .position(|m| m.info.rect.contains(x, y))
+        {
             return i;
         }
         self.monitors
@@ -293,7 +306,11 @@ impl Wm {
     pub fn layer_states(&self, mon: usize) -> [LayerState; TOTAL_LAYERS] {
         let mut out = [LayerState::Empty; TOTAL_LAYERS];
         // The stash is shared: it is occupied whichever monitor holds it.
-        for w in self.windows.values().filter(|w| w.monitor == mon || w.layer == SCRATCH) {
+        for w in self
+            .windows
+            .values()
+            .filter(|w| w.monitor == mon || w.layer == SCRATCH)
+        {
             out[w.layer] = LayerState::Occupied;
         }
         if let Some(m) = self.monitors.get(mon) {
@@ -307,7 +324,12 @@ impl Wm {
 
     /// Earliest time `Event::Tick` needs to run, if anything is waiting.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.pending.values().chain(self.refix.values()).chain(self.display_recheck.iter()).copied().min()
+        self.pending
+            .values()
+            .chain(self.refix.values())
+            .chain(self.display_recheck.iter())
+            .copied()
+            .min()
     }
 
     /// Whether windows of `layer` are on screen on monitor `mon`: the layer
@@ -318,7 +340,9 @@ impl Wm {
     }
 
     pub fn is_tiled(&self, win: WinId) -> bool {
-        self.windows.get(&win).is_some_and(|w| !w.floating && !w.minimized)
+        self.windows
+            .get(&win)
+            .is_some_and(|w| !w.floating && !w.minimized)
     }
 
     // ------------------------------------------------------------------ layout
@@ -349,13 +373,21 @@ impl Wm {
 
     /// Move the tiled windows of one layer to their tiles. Windows the system
     /// refuses to move are added to `immovable`.
-    fn apply_layer(&mut self, sys: &mut dyn Sys, mon: usize, layer: usize, immovable: &mut Vec<WinId>) {
+    fn apply_layer(
+        &mut self,
+        sys: &mut dyn Sys,
+        mon: usize,
+        layer: usize,
+        immovable: &mut Vec<WinId>,
+    ) {
         let gap = self.cfg.general.inner_gap.max(0);
         let area = self.tiling_area(mon);
         let showing = self.monitors[mon].active == layer;
         let layout = self.monitors[mon].layers[layer].tree.layout(area, gap);
         for (win, rect) in layout {
-            let Some(w) = self.windows.get_mut(&win) else { continue };
+            let Some(w) = self.windows.get_mut(&win) else {
+                continue;
+            };
             if w.fullscreen || w.target == Some(rect) {
                 continue; // a full-screen window keeps its tile reserved
             }
@@ -399,7 +431,9 @@ impl Wm {
             .or_else(|| l.tree.windows().last().copied());
         let dir = l.next_dir.unwrap_or_else(|| {
             // Split the longer side of the window being halved.
-            let r = target.and_then(|t| l.tree.rect_of(t, area, gap)).unwrap_or(area);
+            let r = target
+                .and_then(|t| l.tree.rect_of(t, area, gap))
+                .unwrap_or(area);
             if r.w >= r.h {
                 Direction::Horizontal
             } else {
@@ -411,7 +445,9 @@ impl Wm {
 
     /// Take a window out of its layer's tree or floating list.
     fn detach(&mut self, win: WinId) {
-        let Some(w) = self.windows.get(&win) else { return };
+        let Some(w) = self.windows.get(&win) else {
+            return;
+        };
         let l = &mut self.monitors[w.monitor].layers[w.layer];
         l.tree.remove(win);
         l.floating.retain(|f| *f != win);
@@ -422,7 +458,9 @@ impl Wm {
 
     /// Put a window into the layer recorded on it.
     fn attach(&mut self, win: WinId, target: Option<WinId>) {
-        let Some(w) = self.windows.get(&win) else { return };
+        let Some(w) = self.windows.get(&win) else {
+            return;
+        };
         let (mon, layer, floating, minimized) = (w.monitor, w.layer, w.floating, w.minimized);
         if floating {
             self.monitors[mon].layers[layer].floating.push(win);
@@ -461,7 +499,10 @@ impl Wm {
             })
             .collect();
         wanted.sort();
-        let wanted: Vec<(WinId, bool)> = wanted.into_iter().map(|(_, _, win, hide)| (win, hide)).collect();
+        let wanted: Vec<(WinId, bool)> = wanted
+            .into_iter()
+            .map(|(_, _, win, hide)| (win, hide))
+            .collect();
         // Show first, then hide, so the screen is never blank in between.
         for (win, hide) in wanted.iter().filter(|(_, h)| !h) {
             self.set_cloak(sys, *win, *hide);
@@ -530,7 +571,9 @@ impl Wm {
         if self.windows.contains_key(&win) {
             return false;
         }
-        let Some(info) = sys.info(win) else { return false };
+        let Some(info) = sys.info(win) else {
+            return false;
+        };
         if let Some(only) = &self.only_exe {
             if exe_name(&info.exe) != *only {
                 return false;
@@ -555,7 +598,11 @@ impl Wm {
         let minimized = sys.is_minimized(win);
         // A minimized window has no meaningful on-screen frame; use the
         // rectangle it will restore to.
-        let frame = if minimized { info.rect } else { sys.frame_rect(win).unwrap_or(info.rect) };
+        let frame = if minimized {
+            info.rect
+        } else {
+            sys.frame_rect(win).unwrap_or(info.rect)
+        };
         let here = self.monitor_at(frame.center());
         let primary = self.primary();
 
@@ -579,15 +626,24 @@ impl Wm {
             // (two browser profiles are different apps), else same exe.
             let name = exe_name(&info.exe);
             let has_other = if !info.app_id.is_empty() {
-                self.windows.values().any(|w| !w.floating && w.app_id.eq_ignore_ascii_case(&info.app_id))
+                self.windows
+                    .values()
+                    .any(|w| !w.floating && w.app_id.eq_ignore_ascii_case(&info.app_id))
             } else {
-                !name.is_empty() && self.windows.values().any(|w| !w.floating && exe_name(&w.exe) == name)
+                !name.is_empty()
+                    && self
+                        .windows
+                        .values()
+                        .any(|w| !w.floating && exe_name(&w.exe) == name)
             };
             if let Some(l) = rule.layer {
                 mon = primary;
                 layer = l;
                 follow = true;
-            } else if let Some((l, _)) = self.router.route_app(&info.app_id, &info.exe, has_other, now) {
+            } else if let Some((l, _)) =
+                self.router
+                    .route_app(&info.app_id, &info.exe, has_other, now)
+            {
                 mon = primary;
                 layer = l;
                 follow = self.cfg.pinned.follow;
@@ -599,7 +655,8 @@ impl Wm {
             if let Some(l) = rule.layer {
                 mon = primary;
                 layer = l;
-            } else if let Some((l, _)) = self.router.route_app(&info.app_id, &info.exe, false, now) {
+            } else if let Some((l, _)) = self.router.route_app(&info.app_id, &info.exe, false, now)
+            {
                 mon = primary;
                 layer = l;
             }
@@ -675,7 +732,9 @@ impl Wm {
     /// Whether a new window is the terminal the user just asked for. Uses up
     /// the request when it is.
     fn take_terminal_hint(&mut self, exe: &str, now: u64) -> bool {
-        let Some(until) = self.float_terminal_until else { return false };
+        let Some(until) = self.float_terminal_until else {
+            return false;
+        };
         if now > until {
             self.float_terminal_until = None;
             return false;
@@ -691,12 +750,22 @@ impl Wm {
     /// Place a floating window centred on its monitor at the configured size
     /// and keep it above the tiles.
     fn raise_centered(&mut self, sys: &mut dyn Sys, win: WinId, offset: i32) {
-        let Some(m) = self.windows.get(&win) else { return };
+        let Some(m) = self.windows.get(&win) else {
+            return;
+        };
         let work = self.monitors[m.monitor].info.work;
         let fw = self.cfg.floating.center_width.clamp(0.2, 1.0);
         let fh = self.cfg.floating.center_height.clamp(0.2, 1.0);
-        let (w, h) = ((work.w as f32 * fw).round() as i32, (work.h as f32 * fh).round() as i32);
-        let rect = Rect::new(work.x + (work.w - w) / 2 + offset, work.y + (work.h - h) / 2 + offset, w, h);
+        let (w, h) = (
+            (work.w as f32 * fw).round() as i32,
+            (work.h as f32 * fh).round() as i32,
+        );
+        let rect = Rect::new(
+            work.x + (work.w - w) / 2 + offset,
+            work.y + (work.h - h) / 2 + offset,
+            w,
+            h,
+        );
         if sys.set_rect(win, rect) {
             sys.set_topmost(win, true);
             if let Some(m) = self.windows.get_mut(&win) {
@@ -740,7 +809,9 @@ impl Wm {
     /// Take a window out of full screen: a float returns to where it was, a
     /// tiled window is re-placed by the next `apply`.
     fn exit_fullscreen(&mut self, sys: &mut dyn Sys, win: WinId) {
-        let Some(w) = self.windows.get_mut(&win) else { return };
+        let Some(w) = self.windows.get_mut(&win) else {
+            return;
+        };
         if !w.fullscreen {
             return;
         }
@@ -757,14 +828,26 @@ impl Wm {
     /// Move a window (and the dialogs it owns) to a layer of monitor `to`,
     /// which may be its own. With `follow` the view switches to that layer;
     /// without, the view stays and focus moves to the next window here.
-    fn move_window_to_layer(&mut self, sys: &mut dyn Sys, win: WinId, to: usize, layer: usize, follow: bool) {
+    fn move_window_to_layer(
+        &mut self,
+        sys: &mut dyn Sys,
+        win: WinId,
+        to: usize,
+        layer: usize,
+        follow: bool,
+    ) {
         let (mon, from) = (self.windows[&win].monitor, self.windows[&win].layer);
         if mon == to && from == layer {
             return;
         }
         self.exit_fullscreen(sys, win);
         let mut moving = vec![win];
-        moving.extend(self.windows.values().filter(|w| w.owner == win && w.floating).map(|w| w.win));
+        moving.extend(
+            self.windows
+                .values()
+                .filter(|w| w.owner == win && w.floating)
+                .map(|w| w.win),
+        );
         for m in &moving {
             self.detach(*m);
             if let Some(w) = self.windows.get_mut(m) {
@@ -783,7 +866,9 @@ impl Wm {
                 if !self.windows.get(m).is_some_and(|w| w.floating) {
                     continue;
                 }
-                let Some(f) = sys.frame_rect(*m) else { continue };
+                let Some(f) = sys.frame_rect(*m) else {
+                    continue;
+                };
                 let (w, h) = (f.w.min(b.w), f.h.min(b.h));
                 let x = (b.x + f.x - a.x).clamp(b.x, b.right() - w);
                 let y = (b.y + f.y - a.y).clamp(b.y, b.bottom() - h);
@@ -812,7 +897,11 @@ impl Wm {
 
     /// Stashed windows, oldest first.
     fn stashed(&self) -> Vec<WinId> {
-        let mut v: Vec<(u64, WinId)> = self.windows.values().filter_map(|w| w.stash.map(|(seq, _)| (seq, w.win))).collect();
+        let mut v: Vec<(u64, WinId)> = self
+            .windows
+            .values()
+            .filter_map(|w| w.stash.map(|(seq, _)| (seq, w.win)))
+            .collect();
         v.sort();
         v.into_iter().map(|(_, w)| w).collect()
     }
@@ -827,7 +916,12 @@ impl Wm {
         }
         // Bring everything on the stash (dialogs of stashed windows too) to
         // this monitor.
-        let all: Vec<WinId> = self.windows.values().filter(|w| w.layer == SCRATCH).map(|w| w.win).collect();
+        let all: Vec<WinId> = self
+            .windows
+            .values()
+            .filter(|w| w.layer == SCRATCH)
+            .map(|w| w.win)
+            .collect();
         for win in all {
             if self.windows[&win].monitor != mon {
                 self.detach(win);
@@ -873,7 +967,12 @@ impl Wm {
         }
         let mon = self.windows[&win].monitor;
         let mut moving = vec![win];
-        moving.extend(self.windows.values().filter(|w| w.owner == win && w.floating).map(|w| w.win));
+        moving.extend(
+            self.windows
+                .values()
+                .filter(|w| w.owner == win && w.floating)
+                .map(|w| w.win),
+        );
         for m in &moving {
             self.detach(*m);
             if let Some(w) = self.windows.get_mut(m) {
@@ -907,13 +1006,27 @@ impl Wm {
     /// Take a window out of the stash and put it on a layer of the focused
     /// monitor (`layer` = None means the one showing): tiled if it was tiled
     /// before it was stashed, otherwise still floating.
-    fn unstash_window(&mut self, sys: &mut dyn Sys, win: WinId, layer: Option<usize>, follow: bool) {
-        let Some((_, restore_tiled)) = self.windows.get_mut(&win).and_then(|w| w.stash.take()) else { return };
+    fn unstash_window(
+        &mut self,
+        sys: &mut dyn Sys,
+        win: WinId,
+        layer: Option<usize>,
+        follow: bool,
+    ) {
+        let Some((_, restore_tiled)) = self.windows.get_mut(&win).and_then(|w| w.stash.take())
+        else {
+            return;
+        };
         self.exit_fullscreen(sys, win);
         let mon = self.focused_monitor;
         let layer = layer.unwrap_or(self.monitors[mon].active);
         let mut moving = vec![win];
-        moving.extend(self.windows.values().filter(|w| w.owner == win && w.floating && w.layer == SCRATCH).map(|w| w.win));
+        moving.extend(
+            self.windows
+                .values()
+                .filter(|w| w.owner == win && w.floating && w.layer == SCRATCH)
+                .map(|w| w.win),
+        );
         for m in &moving {
             self.detach(*m);
             if let Some(w) = self.windows.get_mut(m) {
@@ -978,7 +1091,8 @@ impl Wm {
                 if !self.windows.contains_key(&win) && !self.pending.contains_key(&win) {
                     // Leave the window alone for a moment so the app can place
                     // itself and finish setting its styles.
-                    self.pending.insert(win, sys.now_ms() + self.cfg.floating.settle_ms as u64);
+                    self.pending
+                        .insert(win, sys.now_ms() + self.cfg.floating.settle_ms as u64);
                 }
             }
             Event::Hidden(win) => {
@@ -1029,13 +1143,23 @@ impl Wm {
 
     fn on_tick(&mut self, sys: &mut dyn Sys) {
         let now = sys.now_ms();
-        let due: Vec<WinId> = self.pending.iter().filter(|(_, t)| **t <= now).map(|(w, _)| *w).collect();
+        let due: Vec<WinId> = self
+            .pending
+            .iter()
+            .filter(|(_, t)| **t <= now)
+            .map(|(w, _)| *w)
+            .collect();
         let mut managed_any = false;
         for win in due {
             self.pending.remove(&win);
             managed_any |= self.try_manage(sys, win, false);
         }
-        let fix: Vec<WinId> = self.refix.iter().filter(|(_, t)| **t <= now).map(|(w, _)| *w).collect();
+        let fix: Vec<WinId> = self
+            .refix
+            .iter()
+            .filter(|(_, t)| **t <= now)
+            .map(|(w, _)| *w)
+            .collect();
         for win in &fix {
             self.refix.remove(win);
             if let Some(w) = self.windows.get_mut(win) {
@@ -1120,14 +1244,18 @@ impl Wm {
         if self.dragging == Some(win) {
             return;
         }
-        let Some(w) = self.windows.get(&win) else { return };
+        let Some(w) = self.windows.get(&win) else {
+            return;
+        };
         if w.floating || w.minimized || w.cloaked || w.fullscreen || w.target.is_none() {
             return;
         }
         if self.monitors[w.monitor].active != w.layer || sys.is_minimized(win) {
             return;
         }
-        let Some(frame) = sys.frame_rect(win) else { return };
+        let Some(frame) = sys.frame_rect(win) else {
+            return;
+        };
         let mon_rect = self.monitors[self.monitor_at(frame.center())].info.rect;
         let fullscreen = frame.w >= mon_rect.w && frame.h >= mon_rect.h;
         let now = sys.now_ms();
@@ -1169,12 +1297,16 @@ impl Wm {
     /// The user finished dragging or resizing a window with the mouse.
     fn on_move_size_end(&mut self, sys: &mut dyn Sys, win: WinId) {
         self.dragging = None;
-        let Some(w) = self.windows.get(&win) else { return };
+        let Some(w) = self.windows.get(&win) else {
+            return;
+        };
         if w.minimized {
             return;
         }
         let (mon, layer, floating) = (w.monitor, w.layer, w.floating);
-        let Some(frame) = sys.frame_rect(win) else { return };
+        let Some(frame) = sys.frame_rect(win) else {
+            return;
+        };
         // The window lands on the monitor the pointer let go of it on. Its
         // centre can still be on the old one, and an app that rescales as it
         // crosses to a monitor of another scale changes size on the way.
@@ -1253,13 +1385,18 @@ impl Wm {
             return;
         }
         let now = sys.now_ms();
-        let mut old: Vec<Option<Monitor>> = std::mem::take(&mut self.monitors).into_iter().map(Some).collect();
+        let mut old: Vec<Option<Monitor>> = std::mem::take(&mut self.monitors)
+            .into_iter()
+            .map(Some)
+            .collect();
         let mut index_map: HashMap<usize, usize> = HashMap::new();
         let mut new: Vec<Monitor> = Vec::with_capacity(infos.len());
         // Indexes (in `new`) of monitors that were away and are back.
         let mut returned: Vec<usize> = Vec::new();
         for info in infos {
-            let found = old.iter().position(|m| m.as_ref().is_some_and(|m| m.info.device == info.device));
+            let found = old
+                .iter()
+                .position(|m| m.as_ref().is_some_and(|m| m.info.device == info.device));
             match found {
                 Some(i) => {
                     let mut m = old[i].take().expect("position found Some");
@@ -1287,7 +1424,11 @@ impl Wm {
                 orphans.extend(l.tree.windows());
                 orphans.extend(l.floating.iter().copied());
             }
-            for w in self.windows.values_mut().filter(|w| w.monitor == i && w.layer != SCRATCH) {
+            for w in self
+                .windows
+                .values_mut()
+                .filter(|w| w.monitor == i && w.layer != SCRATCH)
+            {
                 // A window already waiting for an earlier monitor keeps waiting for that one.
                 w.home.get_or_insert_with(|| m.info.device.clone());
             }
@@ -1306,10 +1447,18 @@ impl Wm {
         for mi in returned {
             self.restore_monitor(mi);
         }
-        self.focused_monitor = self.focused.and_then(|f| self.windows.get(&f)).map(|w| w.monitor).unwrap_or(primary);
+        self.focused_monitor = self
+            .focused
+            .and_then(|f| self.windows.get(&f))
+            .map(|w| w.monitor)
+            .unwrap_or(primary);
         self.invalidate();
         // Never hide the window the user is looking at.
-        if let Some(w) = self.focused.filter(|f| orphans.contains(f)).and_then(|f| self.windows.get(&f)) {
+        if let Some(w) = self
+            .focused
+            .filter(|f| orphans.contains(f))
+            .and_then(|f| self.windows.get(&f))
+        {
             let (m, l, minimized) = (w.monitor, w.layer, w.minimized);
             if !minimized {
                 self.show_layer(sys, m, l);
@@ -1331,8 +1480,12 @@ impl Wm {
     /// have not been placed elsewhere by hand since.
     fn restore_monitor(&mut self, mi: usize) {
         let device = self.monitors[mi].info.device.clone();
-        let members: Vec<WinId> =
-            self.windows.values().filter(|w| w.home.as_deref() == Some(device.as_str())).map(|w| w.win).collect();
+        let members: Vec<WinId> = self
+            .windows
+            .values()
+            .filter(|w| w.home.as_deref() == Some(device.as_str()))
+            .map(|w| w.win)
+            .collect();
         // Out of the monitor they waited on.
         for win in &members {
             self.detach(*win);
@@ -1351,7 +1504,9 @@ impl Wm {
             let fits = |win: &WinId, floating: bool| {
                 li != SCRATCH
                     && members.contains(win)
-                    && windows.get(win).is_some_and(|w| w.layer == li && w.floating == floating && (floating || !w.minimized))
+                    && windows.get(win).is_some_and(|w| {
+                        w.layer == li && w.floating == floating && (floating || !w.minimized)
+                    })
             };
             for win in l.tree.windows() {
                 if !fits(&win, false) {
@@ -1387,7 +1542,9 @@ impl Wm {
                 sys.set_rect(win, self.monitors[mon].info.rect);
                 continue;
             }
-            let Some(frame) = sys.frame_rect(win) else { continue };
+            let Some(frame) = sys.frame_rect(win) else {
+                continue;
+            };
             let (cx, cy) = frame.center();
             if self.monitors.iter().any(|m| m.info.rect.contains(cx, cy)) {
                 continue;
@@ -1417,17 +1574,28 @@ impl Wm {
             .filter(|w| self.windows.contains_key(w))
             .or_else(|| Some(sys.foreground()).filter(|w| self.windows.contains_key(w)));
         if win.is_none() {
-            crate::log!("no window to move: the foreground window {:#x} is not managed", sys.foreground());
+            crate::log!(
+                "no window to move: the foreground window {:#x} is not managed",
+                sys.foreground()
+            );
         }
         win
     }
 
     /// The monitor a screen role stands for with the monitors as they are.
     fn screen_monitor(&self, screen: Screen) -> usize {
-        let primary = self.monitors.iter().position(|m| m.info.primary).unwrap_or(0);
+        let primary = self
+            .monitors
+            .iter()
+            .position(|m| m.info.primary)
+            .unwrap_or(0);
         match screen {
             Screen::Primary => primary,
-            Screen::Secondary => self.monitor_order().into_iter().find(|i| *i != primary).unwrap_or(primary),
+            Screen::Secondary => self
+                .monitor_order()
+                .into_iter()
+                .find(|i| *i != primary)
+                .unwrap_or(primary),
         }
     }
 
@@ -1605,10 +1773,11 @@ impl Wm {
                 let active = self.monitors[mon].active;
                 let area = self.tiling_area(mon);
                 let gap = self.cfg.general.inner_gap.max(0);
-                let neighbor = self
-                    .focused
-                    .filter(|w| self.is_tiled(*w))
-                    .and_then(|w| self.monitors[mon].layers[active].tree.neighbor(w, side, area, gap));
+                let neighbor = self.focused.filter(|w| self.is_tiled(*w)).and_then(|w| {
+                    self.monitors[mon].layers[active]
+                        .tree
+                        .neighbor(w, side, area, gap)
+                });
                 if let Some(n) = neighbor {
                     self.focused = Some(n);
                     self.monitors[mon].layers[active].last_focused = Some(n);
@@ -1626,7 +1795,10 @@ impl Wm {
                     order.extend(self.monitors[mon].layers[SCRATCH].floating.iter().copied());
                 }
                 if !order.is_empty() {
-                    let next = match self.focused.and_then(|f| order.iter().position(|w| *w == f)) {
+                    let next = match self
+                        .focused
+                        .and_then(|f| order.iter().position(|w| *w == f))
+                    {
                         Some(i) => order[(i as i32 + step).rem_euclid(order.len() as i32) as usize],
                         None => order[0],
                     };
@@ -1647,7 +1819,10 @@ impl Wm {
                 let Some(win) = self.focused.filter(|w| self.is_tiled(*w)) else {
                     return Outcome::Continue;
                 };
-                if let Some(n) = self.monitors[mon].layers[active].tree.neighbor(win, side, area, gap) {
+                if let Some(n) = self.monitors[mon].layers[active]
+                    .tree
+                    .neighbor(win, side, area, gap)
+                {
                     self.monitors[mon].layers[active].tree.swap(win, n);
                     self.apply(sys);
                 } else if let Some(other) = self.monitor_on_side(mon, side) {
@@ -1758,7 +1933,11 @@ impl Wm {
         let wins: Vec<WinId> = self.windows.keys().copied().collect();
         for win in wins {
             self.set_cloak(sys, win, false);
-            if self.windows.get_mut(&win).is_some_and(|w| std::mem::take(&mut w.raised)) {
+            if self
+                .windows
+                .get_mut(&win)
+                .is_some_and(|w| std::mem::take(&mut w.raised))
+            {
                 sys.set_topmost(win, false);
             }
             sys.restore(win);
