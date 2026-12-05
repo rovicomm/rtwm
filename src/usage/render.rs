@@ -266,7 +266,7 @@ pub fn draw_celebration(canvas: &mut Canvas) {
     ];
 
     for i in 0..20 {
-        let angle = (i * 18.0 * std::f32::consts::PI / 180.0) as f32;
+        let angle = ((i as f32) * 18.0 * std::f32::consts::PI / 180.0);
         let dist = 40.0 + ((i % 5) as f32 * 10.0);
         let px = ((cx + dist * angle.cos()).floor() as i32).clamp(0, canvas.w - 1);
         let py = ((cy + dist * angle.sin()).floor() as i32).clamp(0, canvas.h - 1);

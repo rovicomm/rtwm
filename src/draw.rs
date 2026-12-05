@@ -50,7 +50,7 @@ impl Canvas {
     }
 
     /// Source-over blend of `color` scaled by `cover` onto one pixel.
-    fn blend(&mut self, x: i32, y: i32, color: Rgba, cover: f32) {
+    pub fn blend(&mut self, x: i32, y: i32, color: Rgba, cover: f32) {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return;
         }
