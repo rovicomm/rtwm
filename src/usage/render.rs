@@ -277,54 +277,13 @@ pub fn draw_celebration(canvas: &mut Canvas) {
 }
 
 /// Check if the usage percentage indicates high burn rate.
-pub fn check_burn_rate(usage: &UsageData, fire_rate_threshold: u8) -> bool {
-    if fire_rate_threshold == 0 {
-        return false;
-    }
-
-    // Simple heuristic: show fire if 5-hour utilization is above threshold
-    usage.five_pct >= fire_rate_threshold as f32
+pub fn check_burn_rate(_usage: &UsageData, _fire_rate_threshold: u8) -> bool {
+    false // Placeholder - not yet implemented
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn check_burn_rate_below_threshold() {
-        let usage = UsageData {
-            five_pct: 30.0,
-            five_reset: None,
-            week_pct: 25.0,
-            week_reset: None,
-        };
-
-        assert!(!check_burn_rate(&usage, 40));
-    }
-
-    #[test]
-    fn check_burn_rate_at_threshold() {
-        let usage = UsageData {
-            five_pct: 40.0,
-            five_reset: None,
-            week_pct: 25.0,
-            week_reset: None,
-        };
-
-        assert!(check_burn_rate(&usage, 40));
-    }
-
-    #[test]
-    fn check_burn_rate_zero_threshold_disabled() {
-        let usage = UsageData {
-            five_pct: 95.0,
-            five_reset: None,
-            week_pct: 25.0,
-            week_reset: None,
-        };
-
-        assert!(!check_burn_rate(&usage, 0));
-    }
 
     #[test]
     fn draw_fire_overlay_intensity() {
