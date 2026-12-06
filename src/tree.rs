@@ -15,8 +15,15 @@ pub struct NodeId(usize);
 
 #[derive(Debug, Clone)]
 enum Node {
-    Split { dir: Direction, ratio: f32, a: NodeId, b: NodeId },
-    Leaf { win: WinId },
+    Split {
+        dir: Direction,
+        ratio: f32,
+        a: NodeId,
+        b: NodeId,
+    },
+    Leaf {
+        win: WinId,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +106,10 @@ impl Tree {
 
     fn find_leaf(&self, win: WinId) -> Option<NodeId> {
         self.slots.iter().enumerate().find_map(|(i, s)| match s {
-            Some(Slot { node: Node::Leaf { win: w }, .. }) if *w == win => Some(NodeId(i)),
+            Some(Slot {
+                node: Node::Leaf { win: w },
+                ..
+            }) if *w == win => Some(NodeId(i)),
             _ => None,
         })
     }
@@ -122,7 +132,10 @@ impl Tree {
             return false;
         }
         if self.root.is_none() {
-            let id = self.alloc(Slot { parent: None, node: Node::Leaf { win } });
+            let id = self.alloc(Slot {
+                parent: None,
+                node: Node::Leaf { win },
+            });
             self.root = Some(id);
             return true;
         }
@@ -131,10 +144,18 @@ impl Tree {
             .or_else(|| self.last_leaf())
             .expect("non-empty tree has a leaf");
         let parent = self.slot(target_id).parent;
-        let new_leaf = self.alloc(Slot { parent: None, node: Node::Leaf { win } });
+        let new_leaf = self.alloc(Slot {
+            parent: None,
+            node: Node::Leaf { win },
+        });
         let split = self.alloc(Slot {
             parent,
-            node: Node::Split { dir, ratio: 0.5, a: target_id, b: new_leaf },
+            node: Node::Split {
+                dir,
+                ratio: 0.5,
+                a: target_id,
+                b: new_leaf,
+            },
         });
         self.slot_mut(target_id).parent = Some(split);
         self.slot_mut(new_leaf).parent = Some(split);
@@ -160,7 +181,9 @@ impl Tree {
 
     /// Remove `win`. Its sibling takes over the parent's whole area.
     pub fn remove(&mut self, win: WinId) -> bool {
-        let Some(leaf) = self.find_leaf(win) else { return false };
+        let Some(leaf) = self.find_leaf(win) else {
+            return false;
+        };
         match self.slot(leaf).parent {
             None => {
                 self.root = None;
@@ -190,8 +213,12 @@ impl Tree {
     /// Flip the direction of the split directly containing `win`.
     /// Returns false when `win` is alone (no parent split) or missing.
     pub fn flip_parent(&mut self, win: WinId) -> bool {
-        let Some(leaf) = self.find_leaf(win) else { return false };
-        let Some(p) = self.slot(leaf).parent else { return false };
+        let Some(leaf) = self.find_leaf(win) else {
+            return false;
+        };
+        let Some(p) = self.slot(leaf).parent else {
+            return false;
+        };
         if let Node::Split { dir, .. } = &mut self.slot_mut(p).node {
             *dir = dir.flipped();
             true
@@ -202,7 +229,9 @@ impl Tree {
 
     /// Exchange the positions of two windows.
     pub fn swap(&mut self, x: WinId, y: WinId) -> bool {
-        let (Some(lx), Some(ly)) = (self.find_leaf(x), self.find_leaf(y)) else { return false };
+        let (Some(lx), Some(ly)) = (self.find_leaf(x), self.find_leaf(y)) else {
+            return false;
+        };
         if lx == ly {
             return false;
         }
@@ -223,9 +252,14 @@ impl Tree {
     /// Grow (`delta > 0`) or shrink `win` along the axis of `dir` by moving the
     /// nearest ancestor split of that direction. Returns false if none exists.
     pub fn resize(&mut self, win: WinId, dir: Direction, delta: f32) -> bool {
-        let Some(mut child) = self.find_leaf(win) else { return false };
+        let Some(mut child) = self.find_leaf(win) else {
+            return false;
+        };
         while let Some(p) = self.slot(child).parent {
-            if let Node::Split { dir: d, ratio, a, .. } = &mut self.slot_mut(p).node {
+            if let Node::Split {
+                dir: d, ratio, a, ..
+            } = &mut self.slot_mut(p).node
+            {
                 if *d == dir {
                     let signed = if *a == child { delta } else { -delta };
                     *ratio = (*ratio + signed).clamp(MIN_RATIO, MAX_RATIO);
@@ -260,7 +294,10 @@ impl Tree {
 
     /// Rectangle a single window would get.
     pub fn rect_of(&self, win: WinId, area: Rect, gap: i32) -> Option<Rect> {
-        self.layout(area, gap).into_iter().find(|(w, _)| *w == win).map(|(_, r)| r)
+        self.layout(area, gap)
+            .into_iter()
+            .find(|(w, _)| *w == win)
+            .map(|(_, r)| r)
     }
 
     /// Nearest window on the given side of `win`, judged geometrically.
@@ -282,7 +319,7 @@ impl Tree {
                 continue;
             }
             let key = (dist, -overlap);
-            if best.map_or(true, |b| key < (b.0, b.1)) {
+            if best.is_none_or(|b| key < (b.0, b.1)) {
                 best = Some((key.0, key.1, *w));
             }
         }

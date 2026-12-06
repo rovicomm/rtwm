@@ -9,10 +9,10 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindow, RegisterClassW, SetWindowPos, ShowWindow,
-    GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindow, RegisterClassW, SetWindowPos,
+    ShowWindow, GW_HWNDPREV, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::bar::present;
@@ -47,7 +47,12 @@ impl Highlight {
     pub fn create(cfg: &config::Highlight) -> Option<Highlight> {
         unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
-            let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: CLASS, ..Default::default() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinst.into(),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -104,7 +109,12 @@ impl Highlight {
             let (ow, oh) = (frame.w as f32 + 2.0 * grow, frame.h as f32 + 2.0 * grow);
             let radius = CORNER_RADIUS * scale + grow;
             let mut canvas = Canvas::new(w, h);
-            let halo = [self.color[0], self.color[1], self.color[2], self.color[3] * 0.55];
+            let halo = [
+                self.color[0],
+                self.color[1],
+                self.color[2],
+                self.color[3] * 0.55,
+            ];
             canvas.glow_rounded_rect(ox, oy, ow, oh, radius, glow, halo);
             canvas.stroke_rounded_rect(ox, oy, ow, oh, radius, stroke, self.color);
             // A lighter inner line makes the edge read as lit rather than flat.
@@ -114,7 +124,15 @@ impl Highlight {
                 self.color[2] * 0.5 + 0.5,
                 self.color[3] * 0.6,
             ];
-            canvas.stroke_rounded_rect(ox + stroke - 1.0, oy + stroke - 1.0, ow - 2.0 * (stroke - 1.0), oh - 2.0 * (stroke - 1.0), radius - (stroke - 1.0), 1.0, core);
+            canvas.stroke_rounded_rect(
+                ox + stroke - 1.0,
+                oy + stroke - 1.0,
+                ow - 2.0 * (stroke - 1.0),
+                oh - 2.0 * (stroke - 1.0),
+                radius - (stroke - 1.0),
+                1.0,
+                core,
+            );
             present(self.hwnd, &canvas, x, y);
             self.rendered = Some((w, h, dpi));
         }
@@ -124,10 +142,20 @@ impl Highlight {
                 // Sit directly above the outlined window in the z-order.
                 let target_topmost = platform::styles(win).1 & WS_EX_TOPMOST_BIT != 0;
                 if self.topmost && !target_topmost {
-                    let _ = SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_NOTOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
                 }
                 self.topmost = target_topmost;
-                let above = GetWindow(platform::hwnd(win), GW_HWNDPREV).ok().filter(|p| !p.is_invalid());
+                let above = GetWindow(platform::hwnd(win), GW_HWNDPREV)
+                    .ok()
+                    .filter(|p| !p.is_invalid());
                 let (after, flags) = if target_topmost {
                     (Some(HWND_TOPMOST), SWP_NOACTIVATE)
                 } else {
@@ -135,7 +163,9 @@ impl Highlight {
                         Some(p) if p == self.hwnd => (None, SWP_NOACTIVATE | SWP_NOZORDER),
                         // Never slot in below a topmost window: that would
                         // lift the outline into the topmost band.
-                        Some(p) if platform::styles(p.0 as isize).1 & WS_EX_TOPMOST_BIT == 0 => (Some(p), SWP_NOACTIVATE),
+                        Some(p) if platform::styles(p.0 as isize).1 & WS_EX_TOPMOST_BIT == 0 => {
+                            (Some(p), SWP_NOACTIVATE)
+                        }
                         _ => (Some(HWND_TOP), SWP_NOACTIVATE),
                     }
                 };

@@ -20,6 +20,7 @@ pub struct Config {
     pub highlight: Highlight,
     pub terminal: Terminal,
     pub pinned: Pinned,
+    pub usage: Usage,
     pub rules: Vec<Rule>,
     /// chord -> command. Merged over the built-in defaults; the value "none"
     /// removes a default binding.
@@ -44,7 +45,13 @@ pub struct General {
 
 impl Default for General {
     fn default() -> Self {
-        Self { inner_gap: 8, outer_gap: 8, top_gap: 30, hide_method: "behind".into(), alt_picks_screen: true }
+        Self {
+            inner_gap: 8,
+            outer_gap: 8,
+            top_gap: 30,
+            hide_method: "behind".into(),
+            alt_picks_screen: true,
+        }
     }
 }
 
@@ -139,7 +146,11 @@ pub struct Terminal {
 
 impl Default for Terminal {
     fn default() -> Self {
-        Self { command: "wt.exe -w new".into(), window_exe: "WindowsTerminal.exe".into(), float: true }
+        Self {
+            command: "wt.exe -w new".into(),
+            window_exe: "WindowsTerminal.exe".into(),
+            float: true,
+        }
     }
 }
 
@@ -157,7 +168,12 @@ pub struct Highlight {
 
 impl Default for Highlight {
     fn default() -> Self {
-        Self { enabled: true, color: "#2ab4ff".into(), width: 2, glow: 8 }
+        Self {
+            enabled: true,
+            color: "#2ab4ff".into(),
+            width: 2,
+            glow: 8,
+        }
     }
 }
 
@@ -186,6 +202,31 @@ impl Default for Pinned {
             follow: true,
             route_existing: true,
             overrides: BTreeMap::new(),
+        }
+    }
+}
+
+/// The Claude usage meter shown in the bar after the clock.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Usage {
+    /// Off by default: it reads Claude Code's sign-in token and asks
+    /// Anthropic's servers for the account's usage.
+    pub enabled: bool,
+    /// How often to ask, in milliseconds. At least 30 seconds.
+    pub poll_interval_ms: u32,
+    /// A figure at or above this percentage is drawn in the warning colour.
+    pub warn_percent: u8,
+}
+
+pub const USAGE_MIN_POLL_MS: u32 = 30_000;
+
+impl Default for Usage {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            poll_interval_ms: 120_000,
+            warn_percent: 80,
         }
     }
 }
@@ -341,7 +382,13 @@ impl Config {
     /// Check everything that serde cannot: key chords, commands, colors, enums.
     pub fn validate(&self) -> Result<(), String> {
         self.keymap()?;
-        for c in [&self.bar.background, &self.bar.foreground, &self.bar.active, &self.bar.occupied, &self.bar.empty] {
+        for c in [
+            &self.bar.background,
+            &self.bar.foreground,
+            &self.bar.active,
+            &self.bar.occupied,
+            &self.bar.empty,
+        ] {
             parse_color(c)?;
         }
         parse_color(&self.highlight.color)?;
@@ -351,23 +398,69 @@ impl Config {
         if !(1..=12).contains(&self.highlight.width) || !(0..=40).contains(&self.highlight.glow) {
             return Err("highlight.width must be 1..12 and highlight.glow 0..40".into());
         }
-        for (name, v) in [("center_width", self.floating.center_width), ("center_height", self.floating.center_height)] {
+        for (name, v) in [
+            ("center_width", self.floating.center_width),
+            ("center_height", self.floating.center_height),
+        ] {
             if !(0.2..=1.0).contains(&v) {
-                return Err(format!("floating.{name} must be between 0.2 and 1.0, got {v}"));
+                return Err(format!(
+                    "floating.{name} must be between 0.2 and 1.0, got {v}"
+                ));
             }
         }
-        if !matches!(self.general.hide_method.as_str(), "behind" | "offscreen" | "hide") {
+        if !matches!(
+            self.general.hide_method.as_str(),
+            "behind" | "offscreen" | "hide"
+        ) {
             return Err(format!(
                 "general.hide_method must be 'behind', 'offscreen' or 'hide', got '{}'",
                 self.general.hide_method
             ));
         }
         if !matches!(self.floating.on_self_move.as_str(), "float" | "retile") {
-            return Err(format!("floating.on_self_move must be 'float' or 'retile', got '{}'", self.floating.on_self_move));
+            return Err(format!(
+                "floating.on_self_move must be 'float' or 'retile', got '{}'",
+                self.floating.on_self_move
+            ));
+        }
+        for (name, v, max) in [
+            ("general.inner_gap", self.general.inner_gap, 500),
+            ("general.outer_gap", self.general.outer_gap, 500),
+            ("general.top_gap", self.general.top_gap, 500),
+            ("bar.y_offset", self.bar.y_offset, 500),
+        ] {
+            if !(0..=max).contains(&v) {
+                return Err(format!("{name} must be between 0 and {max}, got {v}"));
+            }
+        }
+        if !(8..=200).contains(&self.bar.height) {
+            return Err(format!(
+                "bar.height must be between 8 and 200, got {}",
+                self.bar.height
+            ));
+        }
+        if !(4.0..=100.0).contains(&self.bar.font_size) {
+            return Err(format!(
+                "bar.font_size must be between 4 and 100, got {}",
+                self.bar.font_size
+            ));
+        }
+        if self.usage.poll_interval_ms < USAGE_MIN_POLL_MS {
+            return Err(format!(
+                "usage.poll_interval_ms must be at least {USAGE_MIN_POLL_MS}, got {}",
+                self.usage.poll_interval_ms
+            ));
+        }
+        if self.usage.warn_percent > 100 {
+            return Err(format!(
+                "usage.warn_percent must be 0..100, got {}",
+                self.usage.warn_percent
+            ));
         }
         self.route_mode()?;
         for (exe, d) in &self.pinned.overrides {
-            layer_index_for_digit(*d).ok_or_else(|| format!("pinned.overrides: '{exe}' layer must be 1..9 or 0"))?;
+            layer_index_for_digit(*d)
+                .ok_or_else(|| format!("pinned.overrides: '{exe}' layer must be 1..9 or 0"))?;
         }
         for (i, r) in self.rules.iter().enumerate() {
             if r.class.is_none() && r.exe.is_none() {
@@ -377,10 +470,13 @@ impl Config {
                 return Err(format!("rules[{i}] needs 'action' and/or 'layer'"));
             }
             if let Some(a) = &r.action {
-                parse_rule_action(a).ok_or_else(|| format!("rules[{i}].action must be ignore|float|tile, got '{a}'"))?;
+                parse_rule_action(a).ok_or_else(|| {
+                    format!("rules[{i}].action must be ignore|float|tile, got '{a}'")
+                })?;
             }
             if let Some(l) = r.layer {
-                layer_index_for_digit(l).ok_or_else(|| format!("rules[{i}].layer must be 1..9 or 0"))?;
+                layer_index_for_digit(l)
+                    .ok_or_else(|| format!("rules[{i}].layer must be 1..9 or 0"))?;
             }
         }
         Ok(())
@@ -400,7 +496,10 @@ impl Config {
             if v.trim().eq_ignore_ascii_case("none") {
                 out.remove(&hk);
             } else {
-                out.insert(hk, parse_command(v).map_err(|e| format!("keybindings '{k}': {e}"))?);
+                out.insert(
+                    hk,
+                    parse_command(v).map_err(|e| format!("keybindings '{k}': {e}"))?,
+                );
             }
         }
         Ok(out)
@@ -410,7 +509,9 @@ impl Config {
         match self.pinned.route.as_str() {
             "first_window" => Ok(RouteMode::FirstWindow),
             "all_windows" => Ok(RouteMode::AllWindows),
-            other => Err(format!("pinned.route must be 'first_window' or 'all_windows', got '{other}'")),
+            other => Err(format!(
+                "pinned.route must be 'first_window' or 'all_windows', got '{other}'"
+            )),
         }
     }
 
@@ -458,7 +559,9 @@ fn parse_rule_action(s: &str) -> Option<RuleAction> {
 
 /// `%APPDATA%\winmgr\config.toml`
 pub fn default_path() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     base.join("winmgr").join("config.toml")
 }
 
@@ -488,9 +591,27 @@ mod tests {
         assert!(c.bar.enabled);
         assert!(c.pinned.enabled);
         let km = c.keymap().unwrap();
-        assert_eq!(km[&Hotkey { mods: MOD_ALT, vk: 0x31 }], Command::FocusWorkspace(0));
-        assert_eq!(km[&Hotkey { mods: MOD_ALT | MOD_SHIFT, vk: 0x30 }], Command::MoveToWorkspace(9));
-        assert_eq!(km[&Hotkey { mods: MOD_ALT, vk: 0x48 }], Command::Focus(Side::Left));
+        assert_eq!(
+            km[&Hotkey {
+                mods: MOD_ALT,
+                vk: 0x31
+            }],
+            Command::FocusWorkspace(0)
+        );
+        assert_eq!(
+            km[&Hotkey {
+                mods: MOD_ALT | MOD_SHIFT,
+                vk: 0x30
+            }],
+            Command::MoveToWorkspace(9)
+        );
+        assert_eq!(
+            km[&Hotkey {
+                mods: MOD_ALT,
+                vk: 0x48
+            }],
+            Command::Focus(Side::Left)
+        );
         assert_eq!(km[&parse_hotkey("alt+w").unwrap()], Command::Close);
         assert_eq!(km[&parse_hotkey("alt+t").unwrap()], Command::ToggleFloating);
         assert_eq!(km[&parse_hotkey("alt+n").unwrap()], Command::Cycle(1));
@@ -500,14 +621,29 @@ mod tests {
         assert!(!km.contains_key(&parse_hotkey("alt+shift+w").unwrap()));
         assert!(!km.contains_key(&parse_hotkey("alt+shift+space").unwrap()));
         assert!(!c.bar.reserve_space, "the bar overlays windows by default");
-        assert_eq!((c.floating.center_width, c.floating.center_height), (0.6, 0.8));
-        assert_eq!(km[&parse_hotkey("alt+f").unwrap()], Command::ToggleFullscreen);
-        assert_eq!(km[&parse_hotkey("alt+shift+enter").unwrap()], Command::OpenTerminal);
-        assert!(!km.contains_key(&parse_hotkey("alt+enter").unwrap()), "alt+enter is left to apps");
+        assert_eq!(
+            (c.floating.center_width, c.floating.center_height),
+            (0.6, 0.8)
+        );
+        assert_eq!(
+            km[&parse_hotkey("alt+f").unwrap()],
+            Command::ToggleFullscreen
+        );
+        assert_eq!(
+            km[&parse_hotkey("alt+shift+enter").unwrap()],
+            Command::OpenTerminal
+        );
+        assert!(
+            !km.contains_key(&parse_hotkey("alt+enter").unwrap()),
+            "alt+enter is left to apps"
+        );
         assert_eq!(c.terminal.command, "wt.exe -w new");
         assert!(c.terminal.float);
         assert_eq!(km[&parse_hotkey("alt+s").unwrap()], Command::ToggleScratch);
-        assert_eq!(km[&parse_hotkey("alt+shift+s").unwrap()], Command::MoveToScratch);
+        assert_eq!(
+            km[&parse_hotkey("alt+shift+s").unwrap()],
+            Command::MoveToScratch
+        );
         assert!(c.highlight.enabled);
     }
 
@@ -529,8 +665,14 @@ mod tests {
         assert_eq!(shipped.highlight.width, builtin.highlight.width);
         assert_eq!(shipped.highlight.glow, builtin.highlight.glow);
         assert_eq!(shipped.floating.center_width, builtin.floating.center_width);
-        assert_eq!(shipped.floating.center_height, builtin.floating.center_height);
-        assert_eq!(shipped.pinned.hint_timeout_ms, builtin.pinned.hint_timeout_ms);
+        assert_eq!(
+            shipped.floating.center_height,
+            builtin.floating.center_height
+        );
+        assert_eq!(
+            shipped.pinned.hint_timeout_ms,
+            builtin.pinned.hint_timeout_ms
+        );
         assert_eq!(shipped.keymap().unwrap(), builtin.keymap().unwrap());
     }
 
@@ -546,8 +688,17 @@ mod tests {
         )
         .unwrap();
         let km = c.keymap().unwrap();
-        assert_eq!(km[&Hotkey { mods: MOD_ALT, vk: 0x31 }], Command::Close);
-        assert!(!km.contains_key(&Hotkey { mods: MOD_ALT, vk: 0x56 }));
+        assert_eq!(
+            km[&Hotkey {
+                mods: MOD_ALT,
+                vk: 0x31
+            }],
+            Command::Close
+        );
+        assert!(!km.contains_key(&Hotkey {
+            mods: MOD_ALT,
+            vk: 0x56
+        }));
         assert_eq!(km[&parse_hotkey("ctrl+alt+x").unwrap()], Command::Exit);
     }
 
@@ -556,9 +707,17 @@ mod tests {
         assert!(Config::parse("[general]\nhide_method = \"vanish\"").is_err());
         assert_eq!(Config::default().general.hide_method, "behind");
         assert!(Config::default().general.alt_picks_screen);
-        assert!(!Config::parse("[general]\nalt_picks_screen = false").unwrap().general.alt_picks_screen);
+        assert!(
+            !Config::parse("[general]\nalt_picks_screen = false")
+                .unwrap()
+                .general
+                .alt_picks_screen
+        );
         for method in ["behind", "offscreen", "hide"] {
-            assert!(Config::parse(&format!("[general]\nhide_method = \"{method}\"")).is_ok(), "{method}");
+            assert!(
+                Config::parse(&format!("[general]\nhide_method = \"{method}\"")).is_ok(),
+                "{method}"
+            );
         }
         assert!(Config::parse("[keybindings]\n\"alt+1\" = \"dance\"").is_err());
         assert!(Config::parse("[keybindings]\n\"alt+nokey\" = \"close\"").is_err());
@@ -575,9 +734,37 @@ mod tests {
         assert!(Config::parse("[floating]\ncenter_height = 0.1").is_err());
         // The old single setting still loads and means the width.
         let old = Config::parse("[floating]\ncenter_fraction = 0.5").unwrap();
-        assert_eq!((old.floating.center_width, old.floating.center_height), (0.5, 0.8));
+        assert_eq!(
+            (old.floating.center_width, old.floating.center_height),
+            (0.5, 0.8)
+        );
         assert!(Config::parse("[bar]\nreserve_space = true\n[highlight]\nglow = 0").is_ok());
         assert!(Config::parse("this is not toml").is_err());
+    }
+
+    #[test]
+    fn usage_meter_is_opt_in_and_checked() {
+        let c = Config::parse("").unwrap();
+        assert!(!c.usage.enabled, "nobody's token is read unless they ask");
+        assert!(
+            !Config::parse(DEFAULT_CONFIG).unwrap().usage.enabled,
+            "the shipped file must not switch it on either"
+        );
+        let c = Config::parse("[usage]\nenabled = true\npoll_interval_ms = 60000").unwrap();
+        assert!(c.usage.enabled);
+        assert_eq!(c.usage.poll_interval_ms, 60_000);
+        assert!(Config::parse("[usage]\npoll_interval_ms = 5000").is_err());
+        assert!(Config::parse("[usage]\nwarn_percent = 101").is_err());
+        assert!(Config::parse("[usage]\nposition = \"right\"").is_err());
+    }
+
+    #[test]
+    fn sizes_are_bounded() {
+        assert!(Config::parse("[general]\ntop_gap = 100000000").is_err());
+        assert!(Config::parse("[general]\nouter_gap = -1").is_err());
+        assert!(Config::parse("[general]\ninner_gap = 0\nouter_gap = 0\ntop_gap = 0").is_ok());
+        assert!(Config::parse("[bar]\nheight = 0").is_err());
+        assert!(Config::parse("[bar]\nfont_size = 0.0").is_err());
     }
 
     #[test]
@@ -601,11 +788,32 @@ mod tests {
         )
         .unwrap();
         let m = c.match_rules("TaskManagerWindow", r"C:\Windows\System32\taskmgr.exe");
-        assert_eq!(m, RuleMatch { action: Some(RuleAction::Float), layer: None });
-        let m = c.match_rules("Chrome_WidgetWin_1", r"C:\Users\x\AppData\Roaming\Spotify\Spotify.exe");
-        assert_eq!(m, RuleMatch { action: None, layer: Some(8) });
+        assert_eq!(
+            m,
+            RuleMatch {
+                action: Some(RuleAction::Float),
+                layer: None
+            }
+        );
+        let m = c.match_rules(
+            "Chrome_WidgetWin_1",
+            r"C:\Users\x\AppData\Roaming\Spotify\Spotify.exe",
+        );
+        assert_eq!(
+            m,
+            RuleMatch {
+                action: None,
+                layer: Some(8)
+            }
+        );
         let m = c.match_rules("Chrome_WidgetWin_1", r"C:\apps\slack.exe");
-        assert_eq!(m, RuleMatch { action: Some(RuleAction::Tile), layer: Some(9) });
+        assert_eq!(
+            m,
+            RuleMatch {
+                action: Some(RuleAction::Tile),
+                layer: Some(9)
+            }
+        );
         let m = c.match_rules("OtherClass", r"C:\apps\slack.exe");
         assert_eq!(m, RuleMatch::default());
     }
@@ -625,7 +833,10 @@ mod tests {
 
     #[test]
     fn colors() {
-        assert_eq!(parse_color("#ff000080").unwrap(), [1.0, 0.0, 0.0, 128.0 / 255.0]);
+        assert_eq!(
+            parse_color("#ff000080").unwrap(),
+            [1.0, 0.0, 0.0, 128.0 / 255.0]
+        );
         assert_eq!(parse_color("00ff00").unwrap(), [0.0, 1.0, 0.0, 1.0]);
         assert!(parse_color("#12345").is_err());
         assert!(parse_color("#gggggg").is_err());
@@ -636,6 +847,9 @@ mod tests {
         let c = Config::parse("[pinned.overrides]\n\"msedge.exe\" = 1\n\"code.exe\" = 0").unwrap();
         let mut o = c.pinned_overrides();
         o.sort();
-        assert_eq!(o, vec![("code.exe".to_string(), 9), ("msedge.exe".to_string(), 0)]);
+        assert_eq!(
+            o,
+            vec![("code.exe".to_string(), 9), ("msedge.exe".to_string(), 0)]
+        );
     }
 }

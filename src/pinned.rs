@@ -74,15 +74,24 @@ impl PinnedRouter {
     }
 
     pub fn set_overrides(&mut self, overrides: impl IntoIterator<Item = (String, usize)>) {
-        self.overrides = overrides.into_iter().map(|(k, v)| (exe_name(&k), v)).collect();
+        self.overrides = overrides
+            .into_iter()
+            .map(|(k, v)| (exe_name(&k), v))
+            .collect();
     }
 
     /// Replace the pin map from exe paths only: `exes[i]` is what position
     /// `i` launches, `None` where unknown (the position still counts).
     #[cfg(test)]
     pub fn set_pin_order(&mut self, exes: &[Option<String>]) {
-        let pins: Vec<Pin> =
-            exes.iter().map(|e| Pin { app_id: String::new(), exe: e.clone(), pinned: true }).collect();
+        let pins: Vec<Pin> = exes
+            .iter()
+            .map(|e| Pin {
+                app_id: String::new(),
+                exe: e.clone(),
+                pinned: true,
+            })
+            .collect();
         self.set_pins(&pins);
     }
 
@@ -137,7 +146,12 @@ impl PinnedRouter {
     /// layer. `has_other_window` says whether the same app already has a
     /// managed window. Consumes the hint when it is used.
     #[cfg(test)]
-    pub fn route(&mut self, exe: &str, has_other_window: bool, now_ms: u64) -> Option<(usize, RouteSource)> {
+    pub fn route(
+        &mut self,
+        exe: &str,
+        has_other_window: bool,
+        now_ms: u64,
+    ) -> Option<(usize, RouteSource)> {
         self.route_app("", exe, has_other_window, now_ms)
     }
 
@@ -154,7 +168,11 @@ impl PinnedRouter {
         }
         let name = exe_name(exe);
         let id = app_id.to_lowercase();
-        let key = if !id.is_empty() { id.clone() } else { name.clone() };
+        let key = if !id.is_empty() {
+            id.clone()
+        } else {
+            name.clone()
+        };
         if let Some(layer) = self.active_hint(now_ms) {
             self.hint = None;
             if !key.is_empty() {
@@ -209,7 +227,10 @@ pub fn button_is_pinned(name: &str) -> bool {
 /// windows` or `File Explorer pinned`. `shortcuts` holds (base name of the
 /// .lnk file, target exe). The longest shortcut name that prefixes the button
 /// name wins.
-pub fn match_button_to_shortcut<'a>(button_name: &str, shortcuts: &'a [(String, String)]) -> Option<&'a str> {
+pub fn match_button_to_shortcut<'a>(
+    button_name: &str,
+    shortcuts: &'a [(String, String)],
+) -> Option<&'a str> {
     let button = button_name.trim().to_lowercase();
     shortcuts
         .iter()
@@ -217,7 +238,10 @@ pub fn match_button_to_shortcut<'a>(button_name: &str, shortcuts: &'a [(String, 
             let n = name.trim().to_lowercase();
             !n.is_empty()
                 && button.starts_with(&n)
-                && button[n.len()..].chars().next().map_or(true, |c| !c.is_alphanumeric())
+                && button[n.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric())
         })
         .max_by_key(|(name, _)| name.len())
         .map(|(_, exe)| exe.as_str())
@@ -275,7 +299,10 @@ mod tests {
         r.note_win_digit(6, 0);
         r.route(CODE, false, 10);
         // Later launched by mouse with no hint and no pin map: still layer 7.
-        assert_eq!(r.route(CODE, false, 60_000), Some((6, RouteSource::PinOrder)));
+        assert_eq!(
+            r.route(CODE, false, 60_000),
+            Some((6, RouteSource::PinOrder))
+        );
     }
 
     #[test]
@@ -308,11 +335,15 @@ mod tests {
     #[test]
     fn tenth_position_is_layer_index_nine_and_later_ignored() {
         let mut r = router();
-        let mut pins: Vec<Option<String>> = (0..9).map(|i| Some(format!(r"C:\a\app{i}.exe"))).collect();
+        let mut pins: Vec<Option<String>> =
+            (0..9).map(|i| Some(format!(r"C:\a\app{i}.exe"))).collect();
         pins.push(Some(r"C:\a\tenth.exe".into()));
         pins.push(Some(r"C:\a\eleventh.exe".into()));
         r.set_pin_order(&pins);
-        assert_eq!(r.route(r"C:\a\tenth.exe", false, 0), Some((9, RouteSource::PinOrder)));
+        assert_eq!(
+            r.route(r"C:\a\tenth.exe", false, 0),
+            Some((9, RouteSource::PinOrder))
+        );
         assert_eq!(r.route(r"C:\a\eleventh.exe", false, 0), None);
     }
 
@@ -337,14 +368,35 @@ mod tests {
         // Edge work profile pinned second, default Edge pinned seventh.
         let mut r = router();
         let mut pins = vec![Pin::default(); 7];
-        pins[0] = Pin { app_id: "F0DC299D809B9700".into(), exe: Some(r"C:\zen\zen.exe".into()), pinned: true };
-        pins[1] = Pin { app_id: "MSEdge.UserData.Profile1".into(), exe: None, pinned: true };
-        pins[6] = Pin { app_id: "MSEdge".into(), exe: Some(EDGE.into()), pinned: true };
+        pins[0] = Pin {
+            app_id: "F0DC299D809B9700".into(),
+            exe: Some(r"C:\zen\zen.exe".into()),
+            pinned: true,
+        };
+        pins[1] = Pin {
+            app_id: "MSEdge.UserData.Profile1".into(),
+            exe: None,
+            pinned: true,
+        };
+        pins[6] = Pin {
+            app_id: "MSEdge".into(),
+            exe: Some(EDGE.into()),
+            pinned: true,
+        };
         r.set_pins(&pins);
-        assert_eq!(r.route_app("MSEdge.UserData.Profile1", EDGE, false, 0), Some((1, RouteSource::PinOrder)));
-        assert_eq!(r.route_app("msedge", EDGE, false, 0), Some((6, RouteSource::PinOrder)));
+        assert_eq!(
+            r.route_app("MSEdge.UserData.Profile1", EDGE, false, 0),
+            Some((1, RouteSource::PinOrder))
+        );
+        assert_eq!(
+            r.route_app("msedge", EDGE, false, 0),
+            Some((6, RouteSource::PinOrder))
+        );
         // A window without an app id falls back to the exe name.
-        assert_eq!(r.route_app("", r"C:\zen\zen.exe", false, 0), Some((0, RouteSource::PinOrder)));
+        assert_eq!(
+            r.route_app("", r"C:\zen\zen.exe", false, 0),
+            Some((0, RouteSource::PinOrder))
+        );
         assert_eq!(r.pin_count(), 3);
     }
 
@@ -352,11 +404,25 @@ mod tests {
     fn running_but_unpinned_buttons_count_for_position_but_are_not_routed() {
         let mut r = router();
         r.set_pins(&[
-            Pin { app_id: "Valve.Steam.Client".into(), exe: None, pinned: false },
-            Pin { app_id: "Code".into(), exe: Some(CODE.into()), pinned: true },
+            Pin {
+                app_id: "Valve.Steam.Client".into(),
+                exe: None,
+                pinned: false,
+            },
+            Pin {
+                app_id: "Code".into(),
+                exe: Some(CODE.into()),
+                pinned: true,
+            },
         ]);
-        assert_eq!(r.route_app("Valve.Steam.Client", r"C:\steam\steam.exe", false, 0), None);
-        assert_eq!(r.route_app("Code", CODE, false, 0), Some((1, RouteSource::PinOrder)));
+        assert_eq!(
+            r.route_app("Valve.Steam.Client", r"C:\steam\steam.exe", false, 0),
+            None
+        );
+        assert_eq!(
+            r.route_app("Code", CODE, false, 0),
+            Some((1, RouteSource::PinOrder))
+        );
     }
 
     #[test]
@@ -364,7 +430,10 @@ mod tests {
         let mut r = router();
         r.note_win_digit(4, 0);
         r.route_app("MSEdge.UserData.Profile1", EDGE, false, 1);
-        assert_eq!(r.route_app("MSEdge.UserData.Profile1", EDGE, false, 99_000), Some((4, RouteSource::PinOrder)));
+        assert_eq!(
+            r.route_app("MSEdge.UserData.Profile1", EDGE, false, 99_000),
+            Some((4, RouteSource::PinOrder))
+        );
         // The other Edge profile was not taught anything.
         assert_eq!(r.route_app("MSEdge", EDGE, false, 99_000), None);
     }
@@ -372,7 +441,8 @@ mod tests {
     #[test]
     fn app_id_helpers() {
         assert_eq!(
-            exe_from_app_id(r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\TickTick\TickTick.exe").as_deref(),
+            exe_from_app_id(r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\TickTick\TickTick.exe")
+                .as_deref(),
             Some(r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\TickTick\TickTick.exe")
         );
         assert_eq!(exe_from_app_id("Microsoft.VisualStudioCode"), None);
@@ -388,10 +458,22 @@ mod tests {
             ("Visual Studio Code".to_string(), CODE.to_string()),
             ("Visual Studio".to_string(), r"C:\vs\devenv.exe".to_string()),
         ];
-        assert_eq!(match_button_to_shortcut("Microsoft Edge", &shortcuts), Some(EDGE));
-        assert_eq!(match_button_to_shortcut("Microsoft Edge - 2 running windows", &shortcuts), Some(EDGE));
-        assert_eq!(match_button_to_shortcut("Visual Studio Code - 1 running window", &shortcuts), Some(CODE));
-        assert_eq!(match_button_to_shortcut("Visual Studio pinned", &shortcuts), Some(r"C:\vs\devenv.exe"));
+        assert_eq!(
+            match_button_to_shortcut("Microsoft Edge", &shortcuts),
+            Some(EDGE)
+        );
+        assert_eq!(
+            match_button_to_shortcut("Microsoft Edge - 2 running windows", &shortcuts),
+            Some(EDGE)
+        );
+        assert_eq!(
+            match_button_to_shortcut("Visual Studio Code - 1 running window", &shortcuts),
+            Some(CODE)
+        );
+        assert_eq!(
+            match_button_to_shortcut("Visual Studio pinned", &shortcuts),
+            Some(r"C:\vs\devenv.exe")
+        );
         assert_eq!(match_button_to_shortcut("Visual Studios", &shortcuts), None);
         assert_eq!(match_button_to_shortcut("Spotify", &shortcuts), None);
     }

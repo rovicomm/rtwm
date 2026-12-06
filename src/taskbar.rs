@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 
+use windows::core::BOOL;
 use windows::core::{Interface, BSTR, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
 };
@@ -15,8 +17,6 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ClassNamePropertyId,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, FindWindowW};
 
 use crate::pinned::{button_is_pinned, exe_from_app_id, match_button_to_shortcut, Pin};
@@ -56,18 +56,30 @@ pub fn buttons() -> Result<Vec<TaskbarButton>, String> {
             .CreatePropertyCondition(UIA_ClassNamePropertyId, &class)
             .map_err(|e| format!("condition: {e}"))?;
         for h in windows {
-            let Ok(root) = uia.ElementFromHandle(h) else { continue };
-            let Ok(found) = root.FindAll(TreeScope_Descendants, &cond) else { continue };
+            let Ok(root) = uia.ElementFromHandle(h) else {
+                continue;
+            };
+            let Ok(found) = root.FindAll(TreeScope_Descendants, &cond) else {
+                continue;
+            };
             let n = found.Length().unwrap_or(0);
             if n == 0 {
                 continue;
             }
             let mut out = Vec::with_capacity(n as usize);
             for i in 0..n {
-                let Ok(el) = found.GetElement(i) else { continue };
+                let Ok(el) = found.GetElement(i) else {
+                    continue;
+                };
                 let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
-                let automation_id = el.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default();
-                out.push(TaskbarButton { name, automation_id });
+                let automation_id = el
+                    .CurrentAutomationId()
+                    .map(|b| b.to_string())
+                    .unwrap_or_default();
+                out.push(TaskbarButton {
+                    name,
+                    automation_id,
+                });
             }
             return Ok(out);
         }
@@ -97,20 +109,36 @@ pub fn dump_tree() -> Result<Vec<String>, String> {
     unsafe {
         let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
             .map_err(|e| format!("UI Automation unavailable: {e}"))?;
-        let cond = uia.CreateTrueCondition().map_err(|e| format!("condition: {e}"))?;
+        let cond = uia
+            .CreateTrueCondition()
+            .map_err(|e| format!("condition: {e}"))?;
         let mut out = Vec::new();
         for h in taskbar_windows() {
-            out.push(format!("WINDOW {:#x} class={:?}", h.0 as isize, crate::platform::class_name(h.0 as isize)));
-            let Ok(root) = uia.ElementFromHandle(h) else { continue };
-            let Ok(found) = root.FindAll(TreeScope_Descendants, &cond) else { continue };
+            out.push(format!(
+                "WINDOW {:#x} class={:?}",
+                h.0 as isize,
+                crate::platform::class_name(h.0 as isize)
+            ));
+            let Ok(root) = uia.ElementFromHandle(h) else {
+                continue;
+            };
+            let Ok(found) = root.FindAll(TreeScope_Descendants, &cond) else {
+                continue;
+            };
             let n = found.Length().unwrap_or(0);
             for i in 0..n {
-                let Ok(el) = found.GetElement(i) else { continue };
+                let Ok(el) = found.GetElement(i) else {
+                    continue;
+                };
                 out.push(format!(
                     "    class={:?} type={} id={:?} name={:?}",
-                    el.CurrentClassName().map(|b| b.to_string()).unwrap_or_default(),
+                    el.CurrentClassName()
+                        .map(|b| b.to_string())
+                        .unwrap_or_default(),
                     el.CurrentControlType().map(|t| t.0).unwrap_or(0),
-                    el.CurrentAutomationId().map(|b| b.to_string()).unwrap_or_default(),
+                    el.CurrentAutomationId()
+                        .map(|b| b.to_string())
+                        .unwrap_or_default(),
                     el.CurrentName().map(|b| b.to_string()).unwrap_or_default(),
                 ));
             }
@@ -121,7 +149,10 @@ pub fn dump_tree() -> Result<Vec<String>, String> {
 
 fn pinned_dir() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"))
+    Some(
+        PathBuf::from(appdata)
+            .join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"),
+    )
 }
 
 /// Resolve a .lnk file to the path it launches.
@@ -144,15 +175,25 @@ fn resolve_shortcut(path: &std::path::Path) -> Option<String> {
 
 /// The shortcuts in the user's pinned-taskbar folder.
 pub fn pinned_shortcuts() -> Vec<PinnedShortcut> {
-    let Some(dir) = pinned_dir() else { return Vec::new() };
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Some(dir) = pinned_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for e in entries.flatten() {
         let path = e.path();
-        if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+        if !path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+        {
             continue;
         }
-        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         if let Some(target) = resolve_shortcut(&path) {
             out.push(PinnedShortcut { name, target });
         }
@@ -163,7 +204,10 @@ pub fn pinned_shortcuts() -> Vec<PinnedShortcut> {
 impl TaskbarButton {
     /// The taskbar app id carried in the automation id (`Appid: <id>`).
     pub fn app_id(&self) -> &str {
-        self.automation_id.strip_prefix("Appid: ").unwrap_or(&self.automation_id).trim()
+        self.automation_id
+            .strip_prefix("Appid: ")
+            .unwrap_or(&self.automation_id)
+            .trim()
     }
 }
 
@@ -171,7 +215,10 @@ impl TaskbarButton {
 /// could be worked out.
 pub fn pins() -> Result<Vec<(TaskbarButton, Pin)>, String> {
     let buttons = buttons()?;
-    let shortcuts: Vec<(String, String)> = pinned_shortcuts().into_iter().map(|s| (s.name, s.target)).collect();
+    let shortcuts: Vec<(String, String)> = pinned_shortcuts()
+        .into_iter()
+        .map(|s| (s.name, s.target))
+        .collect();
     // The " pinned" suffix is English; if no button has it, treat all as pinned.
     let any_marked = buttons.iter().any(|b| button_is_pinned(&b.name));
     Ok(buttons
@@ -182,7 +229,11 @@ pub fn pins() -> Result<Vec<(TaskbarButton, Pin)>, String> {
                 .map(str::to_string)
                 .or_else(|| exe_from_app_id(&app_id));
             let pinned = !any_marked || button_is_pinned(&b.name);
-            let pin = Pin { app_id, exe, pinned };
+            let pin = Pin {
+                app_id,
+                exe,
+                pinned,
+            };
             (b, pin)
         })
         .collect())

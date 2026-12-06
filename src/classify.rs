@@ -116,10 +116,10 @@ const IGNORE_CLASSES: &[&str] = &[
 
 /// Dialog and installer window classes that always float.
 const FLOAT_CLASSES: &[&str] = &[
-    "#32770",             // standard dialog: message boxes, file pickers, NSIS
+    "#32770", // standard dialog: message boxes, file pickers, NSIS
     "MsiDialogCloseClass",
     "MsiDialogNoCloseClass",
-    "TWizardForm",        // Inno Setup
+    "TWizardForm", // Inno Setup
     "TSetupForm",
     "TSelectLanguageForm",
     "OperationStatusWindow", // Explorer copy/move progress
@@ -133,7 +133,10 @@ fn eq_ci(a: &str, b: &str) -> bool {
 
 /// File name part of a path, lower-cased.
 pub fn exe_name(path: &str) -> String {
-    path.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase()
+    path.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 fn is_installer_exe(exe: &str) -> bool {
@@ -169,7 +172,10 @@ pub fn classify(w: &WindowInfo, policy: &Policy) -> Verdict {
         return Verdict::Ignore("cloaked by shell");
     }
     if IGNORE_CLASSES.iter().any(|c| eq_ci(c, &w.class))
-        || policy.extra_ignore_classes.iter().any(|c| eq_ci(c, &w.class))
+        || policy
+            .extra_ignore_classes
+            .iter()
+            .any(|c| eq_ci(c, &w.class))
     {
         return Verdict::Ignore("shell/system class");
     }
@@ -185,7 +191,10 @@ pub fn classify(w: &WindowInfo, policy: &Policy) -> Verdict {
         return Verdict::Float("owned window (dialog/prompt)");
     }
     if FLOAT_CLASSES.iter().any(|c| eq_ci(c, &w.class))
-        || policy.extra_float_classes.iter().any(|c| eq_ci(c, &w.class))
+        || policy
+            .extra_float_classes
+            .iter()
+            .any(|c| eq_ci(c, &w.class))
     {
         return Verdict::Float("dialog/installer class");
     }
@@ -195,7 +204,8 @@ pub fn classify(w: &WindowInfo, policy: &Policy) -> Verdict {
     if w.ex_style & WS_EX_TOPMOST != 0 {
         return Verdict::Float("always-on-top window");
     }
-    if w.style & WS_POPUP != 0 && w.style & WS_CAPTION != WS_CAPTION && w.style & WS_THICKFRAME == 0 {
+    if w.style & WS_POPUP != 0 && w.style & WS_CAPTION != WS_CAPTION && w.style & WS_THICKFRAME == 0
+    {
         return Verdict::Float("captionless popup");
     }
     if w.style & WS_THICKFRAME == 0 {
@@ -208,7 +218,12 @@ pub fn classify(w: &WindowInfo, policy: &Policy) -> Verdict {
         return Verdict::Float("installer process");
     }
     let name = exe_name(&w.exe);
-    if !name.is_empty() && policy.extra_float_exes.iter().any(|e| eq_ci(&exe_name(e), &name)) {
+    if !name.is_empty()
+        && policy
+            .extra_float_exes
+            .iter()
+            .any(|e| eq_ci(&exe_name(e), &name))
+    {
         return Verdict::Float("configured float exe");
     }
     if w.rect.w < policy.min_tile_size.0 || w.rect.h < policy.min_tile_size.1 {

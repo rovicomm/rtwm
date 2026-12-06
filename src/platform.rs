@@ -5,8 +5,6 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 
 use windows::core::{BOOL, PCWSTR, PWSTR};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -16,18 +14,23 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, SetWindowPlacement, SetWindowPos,
-    ShowWindow, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER,
-    SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE, WINDOWPLACEMENT, WM_CLOSE,
+    GetWindowPlacement, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow,
+    SetWindowPlacement, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HWND_BOTTOM,
+    HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE,
+    WINDOWPLACEMENT, WM_CLOSE,
 };
 
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -92,7 +95,11 @@ pub fn monitors() -> Vec<MonitorInfo> {
         let mut mi = MONITORINFOEXW::default();
         mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         if GetMonitorInfoW(hm, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
-            let len = mi.szDevice.iter().position(|c| *c == 0).unwrap_or(mi.szDevice.len());
+            let len = mi
+                .szDevice
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(mi.szDevice.len());
             let (mut dx, mut dy) = (96u32, 96u32);
             let _ = GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             out.push(MonitorInfo {
@@ -164,7 +171,13 @@ pub fn exe_path(win: WinId) -> String {
         };
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
         let _ = CloseHandle(handle);
         if ok {
             String::from_utf16_lossy(&buf[..len as usize])
@@ -243,7 +256,12 @@ pub fn frame_rect_raw(win: WinId) -> Option<Rect> {
 pub fn dwm_cloaked(win: WinId) -> u32 {
     let mut v = 0u32;
     unsafe {
-        let _ = DwmGetWindowAttribute(hwnd(win), DWMWA_CLOAKED, &mut v as *mut u32 as *mut c_void, 4);
+        let _ = DwmGetWindowAttribute(
+            hwnd(win),
+            DWMWA_CLOAKED,
+            &mut v as *mut u32 as *mut c_void,
+            4,
+        );
     }
     v
 }
@@ -287,7 +305,10 @@ pub fn info(win: WinId) -> Option<WindowInfo> {
 /// have when restored.
 pub fn normal_rect(win: WinId) -> Option<Rect> {
     if is_minimized(win) {
-        let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let mut wp = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
         if unsafe { GetWindowPlacement(hwnd(win), &mut wp).is_ok() } {
             return Some(to_rect(wp.rcNormalPosition));
         }
@@ -324,10 +345,25 @@ pub fn set_frame_rect(win: WinId, rect: Rect) -> bool {
         if parked(win).is_some() {
             // Hidden off-screen: resize it where it is and remember the new
             // home, so it is already the right size when it is shown.
-            let (Some(wr), Some(fr)) = (window_rect(win), frame_rect_raw(win)) else { return true };
-            let (l, t, r, b) = (fr.x - wr.x, fr.y - wr.y, wr.right() - fr.right(), wr.bottom() - fr.bottom());
+            let (Some(wr), Some(fr)) = (window_rect(win), frame_rect_raw(win)) else {
+                return true;
+            };
+            let (l, t, r, b) = (
+                fr.x - wr.x,
+                fr.y - wr.y,
+                wr.right() - fr.right(),
+                wr.bottom() - fr.bottom(),
+            );
             let target = rect.expand_ltrb(l, t, r, b);
-            let _ = SetWindowPos(h, None, 0, 0, target.w, target.h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                h,
+                None,
+                0,
+                0,
+                target.w,
+                target.h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             // The app may refuse the size (minimum width); record what it took.
             let got = window_rect(win).unwrap_or(target);
             let window = Rect::new(target.x, target.y, got.w, got.h);
@@ -340,8 +376,15 @@ pub fn set_frame_rect(win: WinId, rect: Rect) -> bool {
         // Two passes: the invisible border size can change when the window
         // lands on a monitor with a different scale factor.
         for _ in 0..2 {
-            let (Some(wr), Some(fr)) = (window_rect(win), frame_rect_raw(win)) else { return true };
-            let target = rect.expand_ltrb(fr.x - wr.x, fr.y - wr.y, wr.right() - fr.right(), wr.bottom() - fr.bottom());
+            let (Some(wr), Some(fr)) = (window_rect(win), frame_rect_raw(win)) else {
+                return true;
+            };
+            let target = rect.expand_ltrb(
+                fr.x - wr.x,
+                fr.y - wr.y,
+                wr.right() - fr.right(),
+                wr.bottom() - fr.bottom(),
+            );
             if let Err(e) = SetWindowPos(
                 h,
                 None,
@@ -367,7 +410,10 @@ pub fn set_frame_rect(win: WinId, rect: Rect) -> bool {
 }
 
 pub fn remember(win: WinId) {
-    let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    let mut wp = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
     if unsafe { GetWindowPlacement(hwnd(win), &mut wp).is_ok() } {
         with(&PLACEMENTS, |p| {
             p.entry(win).or_insert(wp);
@@ -434,7 +480,10 @@ pub fn set_hide_method(m: HideMethod) {
 }
 
 fn hide_method() -> HideMethod {
-    HIDE_METHOD.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(HideMethod::Behind)
+    HIDE_METHOD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or(HideMethod::Behind)
 }
 
 /// A window parked off-screen: where it really belongs.
@@ -500,7 +549,11 @@ fn park_position(wr: Rect, mons: &[MonitorInfo]) -> (i32, i32) {
         if mons.iter().any(|m| intersects(r, m.rect)) {
             continue;
         }
-        let others = mons.iter().filter(|m| m.rect != home).map(|m| gap(r, m.rect)).fold(f64::INFINITY, f64::min);
+        let others = mons
+            .iter()
+            .filter(|m| m.rect != home)
+            .map(|m| gap(r, m.rect))
+            .fold(f64::INFINITY, f64::min);
         let lead = others - gap(r, home);
         if lead >= CLEAR {
             return (x, y);
@@ -528,15 +581,31 @@ fn park(win: WinId) {
     if parked(win).is_some() || is_minimized(win) {
         return;
     }
-    let (Some(wr), Some(fr)) = (window_rect(win), frame_rect_raw(win)) else { return };
+    let (Some(wr), Some(fr)) = (window_rect(win), frame_rect_raw(win)) else {
+        return;
+    };
     let mons = monitors();
     let (x, y) = park_position(wr, &mons);
     let dpi = window_dpi(win);
     with(&PARKED, |p| {
-        p.insert(win, Parked { window: wr, frame: fr });
+        p.insert(
+            win,
+            Parked {
+                window: wr,
+                frame: fr,
+            },
+        );
     });
     unsafe {
-        let _ = SetWindowPos(hwnd(win), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = SetWindowPos(
+            hwnd(win),
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
     // The window may not be where it was put (it was resized or moved as it
     // landed). Out of sight is what matters: try once more for what it is now.
@@ -544,7 +613,15 @@ fn park(win: WinId) {
     if let Some(r) = now.filter(|r| mons.iter().any(|m| intersects(*r, m.rect))) {
         let (x, y) = park_position(r, &mons);
         unsafe {
-            let _ = SetWindowPos(hwnd(win), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd(win),
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
         now = window_rect(win);
     }
@@ -557,7 +634,9 @@ fn park(win: WinId) {
 }
 
 fn unpark(win: WinId) {
-    let Some(p) = with(&PARKED, |p| p.remove(&win)) else { return };
+    let Some(p) = with(&PARKED, |p| p.remove(&win)) else {
+        return;
+    };
     if !is_window(win) {
         return;
     }
@@ -610,7 +689,15 @@ pub fn repark_all() {
             continue;
         }
         unsafe {
-            let _ = SetWindowPos(hwnd(win), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd(win),
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
     }
 }
@@ -661,7 +748,15 @@ fn restack(win: WinId, up: bool) {
         (true, false) => HWND_TOP,
     };
     unsafe {
-        let r = SetWindowPos(hwnd(win), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let r = SetWindowPos(
+            hwnd(win),
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
         if debug() {
             crate::log!("restack({win:#x}, up {up}) -> {r:?}");
         }
@@ -703,7 +798,9 @@ pub fn emergency_restore() {
 /// many windows were moved.
 pub fn rescue_offscreen() -> usize {
     let mons = monitors();
-    let Some(primary) = mons.iter().find(|m| m.primary).or(mons.first()) else { return 0 };
+    let Some(primary) = mons.iter().find(|m| m.primary).or(mons.first()) else {
+        return 0;
+    };
     let policy = crate::classify::Policy::default();
     let mut n = 0;
     for win in top_level_windows() {
@@ -718,7 +815,15 @@ pub fn rescue_offscreen() -> usize {
         let x = primary.work.x + 60 + 30 * (n as i32 % 10);
         let y = primary.work.y + 60 + 30 * (n as i32 % 10);
         unsafe {
-            let _ = SetWindowPos(hwnd(win), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd(win),
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
         println!("rescued {:#x} {:?}", win, i.title);
         n += 1;
@@ -729,7 +834,12 @@ pub fn rescue_offscreen() -> usize {
 /// Windows refuses `SetForegroundWindow` from a background process unless it
 /// recently received input. A no-op synthetic input satisfies that rule.
 fn unlock_foreground() {
-    let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT::default() } };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT::default(),
+        },
+    };
     unsafe {
         SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
     }
@@ -912,7 +1022,13 @@ mod tests {
 
     fn mon(x: i32, y: i32, w: i32, h: i32, primary: bool) -> MonitorInfo {
         let rect = Rect::new(x, y, w, h);
-        MonitorInfo { device: format!("M{x},{y}"), rect, work: rect, primary, dpi: 96 }
+        MonitorInfo {
+            device: format!("M{x},{y}"),
+            rect,
+            work: rect,
+            primary,
+            dpi: 96,
+        }
     }
 
     /// Park `wr` (a window on `mons[home]`) and check the spot is out of sight
@@ -926,7 +1042,11 @@ mod tests {
         let to_home = gap(r, mons[home].rect);
         for (i, m) in mons.iter().enumerate() {
             if i != home {
-                assert!(gap(r, m.rect) >= to_home + 100.0, "{r:?} is too near {:?}", m.rect);
+                assert!(
+                    gap(r, m.rect) >= to_home + 100.0,
+                    "{r:?} is too near {:?}",
+                    m.rect
+                );
             }
         }
     }
@@ -934,7 +1054,10 @@ mod tests {
     #[test]
     fn single_monitor_parks_below_at_the_same_x() {
         let mons = [mon(0, 0, 1920, 1080, true)];
-        assert_eq!(park_position(Rect::new(100, 50, 800, 600), &mons), (100, 1280));
+        assert_eq!(
+            park_position(Rect::new(100, 50, 800, 600), &mons),
+            (100, 1280)
+        );
     }
 
     #[test]
@@ -942,7 +1065,10 @@ mod tests {
         // A portrait monitor right of the main reaches below it, so a spot
         // under the main's right half is nearer to the portrait monitor.
         for top in [0, -240, -480] {
-            let mons = [mon(0, 0, 2560, 1440, true), mon(2560, top, 1080, 1920, false)];
+            let mons = [
+                mon(0, 0, 2560, 1440, true),
+                mon(2560, top, 1080, 1920, false),
+            ];
             assert_parks_by_home(Rect::new(1, 1, 2558, 1438), &mons, 0); // full width
             assert_parks_by_home(Rect::new(1277, 1, 1282, 1438), &mons, 0); // right half
             assert_parks_by_home(Rect::new(1, 1, 1282, 1438), &mons, 0); // left half
@@ -953,7 +1079,10 @@ mod tests {
 
     #[test]
     fn parking_stays_nearest_to_a_smaller_monitor_left_of_the_main() {
-        let mons = [mon(0, 0, 2560, 1440, true), mon(-1920, 0, 1920, 1080, false)];
+        let mons = [
+            mon(0, 0, 2560, 1440, true),
+            mon(-1920, 0, 1920, 1080, false),
+        ];
         assert_parks_by_home(Rect::new(-1919, 1, 1918, 1078), &mons, 1);
         assert_parks_by_home(Rect::new(-959, 1, 958, 1078), &mons, 1);
         assert_parks_by_home(Rect::new(1, 1, 2558, 1438), &mons, 0);
@@ -961,11 +1090,20 @@ mod tests {
 
     #[test]
     fn command_lines_split_into_program_and_arguments() {
-        assert_eq!(split_command("wt.exe -w new"), ("wt.exe".into(), "-w new".into()));
-        assert_eq!(split_command("  alacritty.exe  "), ("alacritty.exe".into(), String::new()));
+        assert_eq!(
+            split_command("wt.exe -w new"),
+            ("wt.exe".into(), "-w new".into())
+        );
+        assert_eq!(
+            split_command("  alacritty.exe  "),
+            ("alacritty.exe".into(), String::new())
+        );
         assert_eq!(
             split_command(r#""C:\Program Files\Term\term.exe" --flag "a b""#),
-            (r"C:\Program Files\Term\term.exe".into(), r#"--flag "a b""#.into())
+            (
+                r"C:\Program Files\Term\term.exe".into(),
+                r#"--flag "a b""#.into()
+            )
         );
         assert_eq!(split_command(""), (String::new(), String::new()));
     }

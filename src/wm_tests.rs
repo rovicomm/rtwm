@@ -143,7 +143,10 @@ impl Sys for Fake {
             if w.immovable {
                 return false;
             }
-            w.frame = Rect { w: rect.w.max(w.min_w), ..rect };
+            w.frame = Rect {
+                w: rect.w.max(w.min_w),
+                ..rect
+            };
             w.maximized = false;
             w.set_rect_calls += 1;
         }
@@ -299,7 +302,11 @@ fn window_is_left_alone_during_the_settle_delay() {
     assert_eq!(wm.next_deadline(), Some(400));
     sys.now = 399;
     wm.handle_event(&mut sys, Event::Tick);
-    assert_eq!(sys.frame(1), ON_PRIMARY, "not touched before the delay ends");
+    assert_eq!(
+        sys.frame(1),
+        ON_PRIMARY,
+        "not touched before the delay ends"
+    );
     assert!(wm.windows.is_empty());
     // The app places itself during the delay; that position is what gets remembered.
     sys.wins.get_mut(&1).unwrap().frame = Rect::new(50, 60, 1000, 800);
@@ -332,9 +339,17 @@ fn save_prompt_floats_and_never_gets_a_tile() {
     let prompt_at = Rect::new(800, 450, 420, 180);
     open(&mut wm, &mut sys, 3, dialog(1, prompt_at));
 
-    assert_eq!(sys.frame(3), prompt_at, "the prompt keeps its size and position");
+    assert_eq!(
+        sys.frame(3),
+        prompt_at,
+        "the prompt keeps its size and position"
+    );
     assert_eq!(sys.wins[&3].set_rect_calls, 0, "winmgr never moves a float");
-    assert_eq!((sys.frame(1), sys.frame(2)), before, "the layout is unchanged");
+    assert_eq!(
+        (sys.frame(1), sys.frame(2)),
+        before,
+        "the layout is unchanged"
+    );
     assert!(wm.windows[&3].floating);
     assert!(!wm.monitors[0].layers[0].tree.contains(3));
 
@@ -349,17 +364,34 @@ fn installers_small_and_fixed_size_windows_float() {
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
     let full = sys.frame(1);
 
-    open(&mut wm, &mut sys, 2, main_window(r"C:\Users\x\Downloads\AppSetup.exe", ON_PRIMARY));
-    let mut fixed = main_window(r"C:\Windows\System32\calc.exe", Rect::new(100, 100, 600, 500));
+    open(
+        &mut wm,
+        &mut sys,
+        2,
+        main_window(r"C:\Users\x\Downloads\AppSetup.exe", ON_PRIMARY),
+    );
+    let mut fixed = main_window(
+        r"C:\Windows\System32\calc.exe",
+        Rect::new(100, 100, 600, 500),
+    );
     fixed.style &= !0x0004_0000; // no resize border
     open(&mut wm, &mut sys, 3, fixed);
-    open(&mut wm, &mut sys, 4, main_window(NOTEPAD, Rect::new(100, 100, 300, 200)));
+    open(
+        &mut wm,
+        &mut sys,
+        4,
+        main_window(NOTEPAD, Rect::new(100, 100, 300, 200)),
+    );
 
     for id in [2, 3, 4] {
         assert!(wm.windows[&id].floating, "window {id} should float");
         assert_eq!(sys.wins[&id].set_rect_calls, 0);
     }
-    assert_eq!(sys.frame(1), full, "the tiled window still has the whole area");
+    assert_eq!(
+        sys.frame(1),
+        full,
+        "the tiled window still has the whole area"
+    );
 }
 
 #[test]
@@ -389,14 +421,23 @@ fn a_layer_comes_back_tiles_first_then_floats() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 7, main_window(NOTEPAD, ON_PRIMARY));
     open(&mut wm, &mut sys, 5, main_window(EDGE, ON_PRIMARY));
-    open(&mut wm, &mut sys, 3, main_window(NOTEPAD, Rect::new(100, 100, 300, 200)));
+    open(
+        &mut wm,
+        &mut sys,
+        3,
+        main_window(NOTEPAD, Rect::new(100, 100, 300, 200)),
+    );
     assert!(wm.windows[&3].floating);
     assert_eq!(wm.monitors[0].layers[0].last_focused, Some(5));
 
     wm.handle_command(&mut sys, Command::FocusWorkspace(1));
     sys.shown.clear();
     wm.handle_command(&mut sys, Command::FocusWorkspace(0));
-    assert_eq!(sys.shown, vec![7, 5, 3], "tiles, the last focused one last, then the float");
+    assert_eq!(
+        sys.shown,
+        vec![7, 5, 3],
+        "tiles, the last focused one last, then the float"
+    );
 }
 
 #[test]
@@ -423,7 +464,12 @@ fn move_to_layer_moves_the_window_and_follows_it() {
 fn owned_dialogs_travel_with_their_window() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
-    open(&mut wm, &mut sys, 2, dialog(1, Rect::new(800, 450, 420, 180)));
+    open(
+        &mut wm,
+        &mut sys,
+        2,
+        dialog(1, Rect::new(800, 450, 420, 180)),
+    );
     activate(&mut wm, &mut sys, 1);
     wm.handle_command(&mut sys, Command::MoveToWorkspace(4));
     assert_eq!(wm.windows[&2].layer, 4);
@@ -441,7 +487,11 @@ fn layers_are_independent_per_monitor() {
     assert_eq!(wm.focused_monitor, 1);
     open(&mut wm, &mut sys, 2, main_window(EDGE, ON_LEFT));
     assert_eq!(wm.windows[&2].monitor, 1);
-    assert_eq!(sys.frame(2), Rect::new(-1912, 8, 1904, 1016), "it fills the left monitor");
+    assert_eq!(
+        sys.frame(2),
+        Rect::new(-1912, 8, 1904, 1016),
+        "it fills the left monitor"
+    );
 
     wm.handle_command(&mut sys, Command::FocusWorkspace(3));
     assert_eq!(wm.monitors[1].active, 3);
@@ -479,8 +529,16 @@ fn a_window_can_be_sent_to_a_layer_of_the_other_screen() {
     assert_eq!((wm.windows[&2].monitor, wm.windows[&2].layer), (1, 3));
     assert_eq!(wm.monitors[1].active, 3, "the view follows the window");
     assert_eq!(wm.monitors[0].active, 0, "the primary stays on its layer");
-    assert_eq!(sys.frame(2), Rect::new(-1912, 8, 1904, 1016), "alone on that layer");
-    assert_eq!(sys.frame(1), AREA, "the window left behind takes the freed space");
+    assert_eq!(
+        sys.frame(2),
+        Rect::new(-1912, 8, 1904, 1016),
+        "alone on that layer"
+    );
+    assert_eq!(
+        sys.frame(1),
+        AREA,
+        "the window left behind takes the freed space"
+    );
     assert!(!sys.cloaked(1) && !sys.cloaked(2));
     assert_eq!((sys.fg, wm.focused_monitor), (2, 1));
 
@@ -495,7 +553,12 @@ fn a_window_can_be_sent_to_a_layer_of_the_other_screen() {
 #[test]
 fn a_float_sent_to_the_other_screen_keeps_its_spot_there() {
     let (mut wm, mut sys) = setup();
-    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, Rect::new(100, 150, 300, 200)));
+    open(
+        &mut wm,
+        &mut sys,
+        1,
+        main_window(NOTEPAD, Rect::new(100, 150, 300, 200)),
+    );
     assert!(wm.windows[&1].floating);
     wm.handle_command(&mut sys, Command::MoveToLayerOn(Screen::Secondary, 1));
     assert_eq!(wm.windows[&1].monitor, 1);
@@ -540,7 +603,10 @@ fn closing_a_window_does_not_yank_you_to_another_layer() {
     close(&mut wm, &mut sys, 2, 1);
     assert_eq!(wm.monitors[0].active, 1, "still on layer 2");
     assert!(sys.cloaked(1));
-    assert_eq!(sys.fg, 0, "focus went to the desktop, not the hidden window");
+    assert_eq!(
+        sys.fg, 0,
+        "focus went to the desktop, not the hidden window"
+    );
 }
 
 #[test]
@@ -579,8 +645,15 @@ fn win_number_sends_the_new_window_to_that_layer_on_the_primary() {
     open(&mut wm, &mut sys, 3, main_window(EDGE, ON_LEFT));
 
     let w = &wm.windows[&3];
-    assert_eq!((w.monitor, w.layer), (0, 2), "layer 3 of the primary monitor");
-    assert_eq!(wm.monitors[0].active, 2, "the primary switched to that layer");
+    assert_eq!(
+        (w.monitor, w.layer),
+        (0, 2),
+        "layer 3 of the primary monitor"
+    );
+    assert_eq!(
+        wm.monitors[0].active, 2,
+        "the primary switched to that layer"
+    );
     assert_eq!(sys.frame(3), AREA);
     assert!(sys.cloaked(1), "layer 1 of the primary is now hidden");
     assert!(!sys.cloaked(2), "the left monitor is untouched");
@@ -620,7 +693,10 @@ fn pin_order_routes_first_window_but_not_the_second() {
     assert_eq!(wm.monitors[0].active, 1);
     wm.handle_command(&mut sys, Command::FocusWorkspace(5));
     open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY)); // Ctrl+N style second window
-    assert_eq!(wm.windows[&2].layer, 5, "second window stays where the user is");
+    assert_eq!(
+        wm.windows[&2].layer, 5,
+        "second window stays where the user is"
+    );
 }
 
 #[test]
@@ -725,13 +801,39 @@ fn minimize_frees_the_tile_and_restore_takes_one_again() {
 }
 
 #[test]
+fn a_float_adopted_minimized_is_listed_once_when_it_comes_back() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    let float = WindowInfo {
+        has_owner: false,
+        owner: 0,
+        ..dialog(0, ON_PRIMARY)
+    };
+    sys.add(2, float);
+    sys.wins.get_mut(&2).unwrap().minimized = true;
+    wm.handle_event(&mut sys, Event::Shown(2));
+    sys.now += 400;
+    wm.handle_event(&mut sys, Event::Tick);
+    assert!(wm.windows[&2].floating && wm.windows[&2].minimized);
+    sys.wins.get_mut(&2).unwrap().minimized = false;
+    wm.handle_event(&mut sys, Event::MinimizeEnd(2));
+    let w = &wm.windows[&2];
+    let listed = &wm.monitors[w.monitor].layers[w.layer].floating;
+    assert_eq!(listed.iter().filter(|f| **f == 2).count(), 1, "{listed:?}");
+}
+
+#[test]
 fn dragging_a_window_onto_another_swaps_them() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
     open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
     let (left, right) = (sys.frame(1), sys.frame(2));
     wm.handle_event(&mut sys, Event::MoveSizeStart(1));
-    let dropped = Rect { x: right.x + 50, y: right.y + 40, ..left };
+    let dropped = Rect {
+        x: right.x + 50,
+        y: right.y + 40,
+        ..left
+    };
     sys.wins.get_mut(&1).unwrap().frame = dropped;
     wm.handle_event(&mut sys, Event::LocationChanged(1)); // ignored mid-drag
     assert_eq!(sys.frame(1), dropped);
@@ -748,7 +850,11 @@ fn dragging_to_another_monitor_moves_the_window_there() {
     open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
     wm.handle_event(&mut sys, Event::MoveSizeStart(2));
     let f = sys.frame(2);
-    sys.wins.get_mut(&2).unwrap().frame = Rect { x: -1500, y: 100, ..f };
+    sys.wins.get_mut(&2).unwrap().frame = Rect {
+        x: -1500,
+        y: 100,
+        ..f
+    };
     wm.handle_event(&mut sys, Event::MoveSizeEnd(2));
     assert_eq!(wm.windows[&2].monitor, 1);
     assert_eq!(sys.frame(2), Rect::new(-1912, 8, 1904, 1016));
@@ -778,7 +884,11 @@ fn a_drag_ends_on_the_monitor_under_the_pointer() {
     wm.handle_event(&mut sys, Event::MoveSizeStart(1));
     // A wide tile held by its right end: most of it is still on the primary.
     let f = sys.frame(1);
-    sys.wins.get_mut(&1).unwrap().frame = Rect { x: -400, y: 100, ..f };
+    sys.wins.get_mut(&1).unwrap().frame = Rect {
+        x: -400,
+        y: 100,
+        ..f
+    };
     sys.cursor = Some((-20, 110));
     wm.handle_event(&mut sys, Event::MoveSizeEnd(1));
     assert_eq!(wm.windows[&1].monitor, 1);
@@ -799,7 +909,11 @@ fn a_float_dragged_to_another_monitor_belongs_to_it() {
     sys.wins.get_mut(&1).unwrap().frame = dropped;
     sys.cursor = Some((-1200, 110));
     wm.handle_event(&mut sys, Event::MoveSizeEnd(1));
-    assert_eq!((wm.windows[&1].monitor, wm.windows[&1].layer), (1, 2), "the layer showing there");
+    assert_eq!(
+        (wm.windows[&1].monitor, wm.windows[&1].layer),
+        (1, 2),
+        "the layer showing there"
+    );
     assert_eq!(sys.frame(1), dropped, "it stays where it was dropped");
     // It now comes and goes with that monitor's layers, not the primary's.
     wm.handle_command(&mut sys, Command::FocusLayerOn(Screen::Primary, 5));
@@ -849,7 +963,10 @@ fn resizing_an_edge_moves_the_split() {
     open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
     let before = sys.frame(1);
     wm.handle_event(&mut sys, Event::MoveSizeStart(1));
-    sys.wins.get_mut(&1).unwrap().frame = Rect { w: before.w + 200, ..before };
+    sys.wins.get_mut(&1).unwrap().frame = Rect {
+        w: before.w + 200,
+        ..before
+    };
     wm.handle_event(&mut sys, Event::MoveSizeEnd(1));
     let (a, b) = (sys.frame(1), sys.frame(2));
     assert!(a.w > before.w + 150, "window 1 grew");
@@ -898,7 +1015,27 @@ fn toggle_direction_with_one_window_sets_the_next_split() {
     wm.handle_command(&mut sys, Command::ToggleDirection);
     assert_eq!(wm.monitors[0].layers[0].next_dir, Some(Direction::Vertical));
     open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
-    assert_eq!(sys.frame(1).x, sys.frame(2).x, "stacked instead of side by side");
+    assert_eq!(
+        sys.frame(1).x,
+        sys.frame(2).x,
+        "stacked instead of side by side"
+    );
+    // The choice held for that one split: the third window halves the wide
+    // lower tile the usual way, side by side.
+    assert_eq!(wm.monitors[0].layers[0].next_dir, None);
+    open(&mut wm, &mut sys, 3, main_window(TERMINAL, ON_PRIMARY));
+    assert_eq!(sys.frame(2).y, sys.frame(3).y);
+    assert_ne!(sys.frame(2).x, sys.frame(3).x);
+}
+
+#[test]
+fn toggle_direction_on_an_empty_layer_waits_for_the_second_window() {
+    let (mut wm, mut sys) = setup();
+    wm.handle_command(&mut sys, Command::ToggleDirection);
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    assert_eq!(sys.frame(1), AREA, "one window has nothing to split");
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    assert_eq!(sys.frame(1).x, sys.frame(2).x, "stacked");
 }
 
 #[test]
@@ -918,9 +1055,15 @@ fn toggle_floating_both_ways() {
 fn close_reload_exit_commands() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
-    assert_eq!(wm.handle_command(&mut sys, Command::Close), Outcome::Continue);
+    assert_eq!(
+        wm.handle_command(&mut sys, Command::Close),
+        Outcome::Continue
+    );
     assert_eq!(sys.closed, vec![1]);
-    assert_eq!(wm.handle_command(&mut sys, Command::Reload), Outcome::Reload);
+    assert_eq!(
+        wm.handle_command(&mut sys, Command::Reload),
+        Outcome::Reload
+    );
     assert_eq!(wm.handle_command(&mut sys, Command::Exit), Outcome::Exit);
 }
 
@@ -950,7 +1093,12 @@ fn restore_all_shows_everything_and_puts_windows_back() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
     wm.handle_command(&mut sys, Command::FocusWorkspace(1));
-    open(&mut wm, &mut sys, 2, main_window(EDGE, Rect::new(400, 300, 1000, 700)));
+    open(
+        &mut wm,
+        &mut sys,
+        2,
+        main_window(EDGE, Rect::new(400, 300, 1000, 700)),
+    );
     assert!(sys.cloaked(1));
     wm.restore_all(&mut sys);
     assert!(!sys.cloaked(1) && !sys.cloaked(2));
@@ -1006,7 +1154,10 @@ fn a_monitor_that_switches_off_and_on_gets_its_layout_back() {
     wm.handle_event(&mut sys, Event::DisplayChanged);
     assert_eq!(wm.monitors.len(), 1);
     assert!(wm.windows.values().all(|w| w.monitor == 0));
-    assert!(sys.reseated >= 1, "hidden windows are put out of sight for the new layout");
+    assert!(
+        sys.reseated >= 1,
+        "hidden windows are put out of sight for the new layout"
+    );
     assert!(!sys.cloaked(2), "the window in use stays visible");
     assert!(sys.cloaked(3));
 
@@ -1057,13 +1208,21 @@ fn a_float_left_outside_every_monitor_comes_back() {
     let (mut wm, mut sys) = setup();
     wm.handle_command(&mut sys, Command::FocusMonitor(-1));
     open(&mut wm, &mut sys, 2, main_window(EDGE, ON_LEFT));
-    open(&mut wm, &mut sys, 5, dialog(2, Rect::new(-1000, 300, 420, 180)));
+    open(
+        &mut wm,
+        &mut sys,
+        5,
+        dialog(2, Rect::new(-1000, 300, 420, 180)),
+    );
     assert!(wm.windows[&5].floating);
     sys.mons.truncate(1);
     wm.handle_event(&mut sys, Event::DisplayChanged);
     let f = sys.frame(5);
     assert_eq!((f.w, f.h), (420, 180), "moved, not resized");
-    assert!(f.x >= 0 && f.right() <= 2048 && f.y >= 0 && f.bottom() <= 1104, "on the remaining monitor: {f:?}");
+    assert!(
+        f.x >= 0 && f.right() <= 2048 && f.y >= 0 && f.bottom() <= 1104,
+        "on the remaining monitor: {f:?}"
+    );
 }
 
 #[test]
@@ -1097,7 +1256,11 @@ fn bar_layer_states() {
     assert_eq!(s[3], LayerState::Occupied);
     assert_eq!(s[6], LayerState::Active);
     assert_eq!(s[0], LayerState::Empty);
-    assert!(wm.layer_states(1).iter().skip(1).all(|x| *x == LayerState::Empty));
+    assert!(wm
+        .layer_states(1)
+        .iter()
+        .skip(1)
+        .all(|x| *x == LayerState::Empty));
 }
 
 #[test]
@@ -1120,11 +1283,26 @@ fn rules_can_ignore_float_and_route() {
     )
     .unwrap();
     let mut wm = Wm::new(cfg, &mut sys);
-    open(&mut wm, &mut sys, 1, main_window(r"C:\a\ignored.exe", ON_PRIMARY));
+    open(
+        &mut wm,
+        &mut sys,
+        1,
+        main_window(r"C:\a\ignored.exe", ON_PRIMARY),
+    );
     assert!(!wm.windows.contains_key(&1));
-    open(&mut wm, &mut sys, 2, main_window(r"C:\a\floaty.exe", ON_PRIMARY));
+    open(
+        &mut wm,
+        &mut sys,
+        2,
+        main_window(r"C:\a\floaty.exe", ON_PRIMARY),
+    );
     assert!(wm.windows[&2].floating);
-    open(&mut wm, &mut sys, 3, main_window(r"C:\a\music.exe", ON_PRIMARY));
+    open(
+        &mut wm,
+        &mut sys,
+        3,
+        main_window(r"C:\a\music.exe", ON_PRIMARY),
+    );
     assert_eq!(wm.windows[&3].layer, 8);
     assert_eq!(wm.monitors[0].active, 8);
 }
@@ -1154,7 +1332,11 @@ fn window_the_system_will_not_move_floats_instead_of_holding_a_tile() {
     wm.handle_event(&mut sys, Event::Tick);
     assert!(wm.windows[&2].floating);
     assert_eq!(sys.frame(2), at);
-    assert_eq!(sys.frame(1), AREA, "the movable window keeps the whole area");
+    assert_eq!(
+        sys.frame(1),
+        AREA,
+        "the movable window keeps the whole area"
+    );
 }
 
 #[test]
@@ -1162,8 +1344,16 @@ fn two_profiles_of_one_browser_route_to_their_own_layers() {
     use crate::pinned::Pin;
     let (mut wm, mut sys) = setup();
     let mut pins = vec![Pin::default(); 7];
-    pins[1] = Pin { app_id: "MSEdge.UserData.Profile1".into(), exe: None, pinned: true };
-    pins[6] = Pin { app_id: "MSEdge".into(), exe: Some(EDGE.into()), pinned: true };
+    pins[1] = Pin {
+        app_id: "MSEdge.UserData.Profile1".into(),
+        exe: None,
+        pinned: true,
+    };
+    pins[6] = Pin {
+        app_id: "MSEdge".into(),
+        exe: Some(EDGE.into()),
+        pinned: true,
+    };
     wm.router.set_pins(&pins);
 
     let mut work = main_window(EDGE, ON_PRIMARY);
@@ -1192,12 +1382,23 @@ fn startup_sends_open_pinned_apps_to_their_layers() {
     wm.router.set_pins(&[
         Pin::default(),
         Pin::default(),
-        Pin { app_id: String::new(), exe: Some(EDGE.into()), pinned: true },
+        Pin {
+            app_id: String::new(),
+            exe: Some(EDGE.into()),
+            pinned: true,
+        },
     ]);
     wm.adopt_all(&mut sys);
     for id in [2, 3] {
-        assert_eq!((wm.windows[&id].monitor, wm.windows[&id].layer), (0, 2), "window {id}");
-        assert!(sys.cloaked(id), "layer 3 is not showing, so its windows are hidden");
+        assert_eq!(
+            (wm.windows[&id].monitor, wm.windows[&id].layer),
+            (0, 2),
+            "window {id}"
+        );
+        assert!(
+            sys.cloaked(id),
+            "layer 3 is not showing, so its windows are hidden"
+        );
     }
     assert_eq!(wm.windows[&1].layer, 0);
     assert_eq!(wm.monitors[0].active, 0, "the view stays where the user is");
@@ -1215,10 +1416,20 @@ fn startup_follows_the_focused_window_to_its_layer() {
     sys.add(2, main_window(EDGE, ON_PRIMARY));
     sys.fg = 2; // the user is looking at Edge when winmgr starts
     let mut wm = Wm::new(Config::default(), &mut sys);
-    wm.router.set_pins(&[Pin::default(), Pin { app_id: String::new(), exe: Some(EDGE.into()), pinned: true }]);
+    wm.router.set_pins(&[
+        Pin::default(),
+        Pin {
+            app_id: String::new(),
+            exe: Some(EDGE.into()),
+            pinned: true,
+        },
+    ]);
     wm.adopt_all(&mut sys);
     assert_eq!(wm.windows[&2].layer, 1);
-    assert_eq!(wm.monitors[0].active, 1, "the focused window is never hidden at startup");
+    assert_eq!(
+        wm.monitors[0].active, 1,
+        "the focused window is never hidden at startup"
+    );
     assert!(!sys.cloaked(2));
     assert!(sys.cloaked(1));
 }
@@ -1259,13 +1470,25 @@ fn bar_space_is_reserved_only_when_asked() {
     let mut sys = Fake::two_monitors();
     let cfg = Config::parse("[bar]\nreserve_space = true").unwrap();
     let mut wm = Wm::new(cfg, &mut sys);
-    assert_eq!(wm.tiling_area(0), Rect::new(8, 38, 2032, 1058), "tiles stop below the bar");
-    assert_eq!(wm.tiling_area(1), Rect::new(-1912, 38, 1904, 986), "every monitor has a bar");
+    assert_eq!(
+        wm.tiling_area(0),
+        Rect::new(8, 38, 2032, 1058),
+        "tiles stop below the bar"
+    );
+    assert_eq!(
+        wm.tiling_area(1),
+        Rect::new(-1912, 38, 1904, 986),
+        "every monitor has a bar"
+    );
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
     assert_eq!(sys.frame(1).y, 38);
 
     let (wm, _) = setup();
-    assert_eq!(wm.tiling_area(0).y, 8, "by default tiles use the full height");
+    assert_eq!(
+        wm.tiling_area(0).y,
+        8,
+        "by default tiles use the full height"
+    );
 }
 
 #[test]
@@ -1280,12 +1503,20 @@ fn toggle_floats_the_window_centred_above_the_others_and_back() {
     assert_eq!(sys.frame(2), Rect::new(409, 110, 1229, 883));
     assert!(sys.wins[&2].topmost, "kept above the tiled windows");
     assert!(wm.windows[&2].floating && wm.windows[&2].raised);
-    assert_eq!(sys.frame(1), AREA, "the remaining window takes the whole layer");
+    assert_eq!(
+        sys.frame(1),
+        AREA,
+        "the remaining window takes the whole layer"
+    );
 
     wm.handle_command(&mut sys, Command::ToggleFloating);
     assert!(!sys.wins[&2].topmost);
     assert!(!wm.windows[&2].floating && !wm.windows[&2].raised);
-    assert_eq!((sys.frame(1), sys.frame(2)), tiled, "back to the same split");
+    assert_eq!(
+        (sys.frame(1), sys.frame(2)),
+        tiled,
+        "back to the same split"
+    );
 }
 
 #[test]
@@ -1311,7 +1542,10 @@ fn centred_float_hides_with_its_layer_and_is_released_on_exit() {
     assert!(!sys.cloaked(1));
     assert!(sys.wins[&1].topmost);
     wm.restore_all(&mut sys);
-    assert!(!sys.wins[&1].topmost, "exit never leaves a window stuck on top");
+    assert!(
+        !sys.wins[&1].topmost,
+        "exit never leaves a window stuck on top"
+    );
     assert_eq!(sys.frame(1), ON_PRIMARY);
 }
 
@@ -1319,7 +1553,12 @@ fn centred_float_hides_with_its_layer_and_is_released_on_exit() {
 fn natural_floats_are_not_raised_or_moved_by_winmgr() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
-    open(&mut wm, &mut sys, 2, dialog(1, Rect::new(800, 450, 420, 180)));
+    open(
+        &mut wm,
+        &mut sys,
+        2,
+        dialog(1, Rect::new(800, 450, 420, 180)),
+    );
     assert!(!wm.windows[&2].raised);
     assert!(!sys.wins[&2].topmost);
     assert_eq!(sys.frame(2), Rect::new(800, 450, 420, 180));
@@ -1364,7 +1603,11 @@ fn fullscreen_fills_the_monitor_and_returns_to_the_same_tile() {
     let tiled = (sys.frame(1), sys.frame(2));
 
     wm.handle_command(&mut sys, Command::ToggleFullscreen);
-    assert_eq!(sys.frame(2), PRIMARY, "the whole monitor, taskbar area included");
+    assert_eq!(
+        sys.frame(2),
+        PRIMARY,
+        "the whole monitor, taskbar area included"
+    );
     assert_eq!(sys.frame(1), tiled.0, "the other window keeps its tile");
     assert!(wm.windows[&2].fullscreen);
 
@@ -1415,7 +1658,11 @@ fn moving_or_floating_a_fullscreen_window_ends_fullscreen() {
     wm.handle_command(&mut sys, Command::ToggleFullscreen);
     wm.handle_command(&mut sys, Command::ToggleFloating);
     assert!(!wm.windows[&1].fullscreen);
-    assert_eq!(sys.frame(1), Rect::new(409, 110, 1229, 883), "a normal centred float");
+    assert_eq!(
+        sys.frame(1),
+        Rect::new(409, 110, 1229, 883),
+        "a normal centred float"
+    );
 }
 
 // ------------------------------------------------------------------- stash
@@ -1450,7 +1697,10 @@ fn recall_draws_the_stashed_window_on_top_without_touching_the_others() {
     assert_eq!(sys.frame(3), CENTRED, "centred like an alt+t float");
     assert!(sys.wins[&3].topmost, "drawn above the other windows");
     assert_eq!(sys.fg, 3, "and focused");
-    assert_eq!(wm.monitors[0].active, 0, "the layer underneath is still the same");
+    assert_eq!(
+        wm.monitors[0].active, 0,
+        "the layer underneath is still the same"
+    );
     assert!(!sys.cloaked(1) && !sys.cloaked(2), "nothing else is hidden");
     assert_eq!((sys.frame(1), sys.frame(2)), below, "nothing else moves");
 
@@ -1495,7 +1745,14 @@ fn several_stashed_windows_are_stepped_so_all_are_reachable() {
     wm.handle_command(&mut sys, Command::MoveToScratch);
     wm.handle_command(&mut sys, Command::ToggleScratch);
     assert_eq!(sys.frame(1), CENTRED);
-    assert_eq!(sys.frame(2), Rect { x: CENTRED.x + 32, y: CENTRED.y + 32, ..CENTRED });
+    assert_eq!(
+        sys.frame(2),
+        Rect {
+            x: CENTRED.x + 32,
+            y: CENTRED.y + 32,
+            ..CENTRED
+        }
+    );
     assert_eq!(sys.fg, 2, "the most recently stashed is in front");
     // alt+n reaches the other one.
     wm.handle_command(&mut sys, Command::Cycle(1));
@@ -1510,7 +1767,11 @@ fn stash_is_recalled_on_whichever_monitor_you_are_on() {
     wm.handle_command(&mut sys, Command::FocusMonitor(-1));
     wm.handle_command(&mut sys, Command::ToggleScratch);
     assert_eq!(wm.windows[&1].monitor, 1);
-    assert_eq!(sys.frame(1), Rect::new(-1536, 103, 1152, 826), "centred on the left monitor");
+    assert_eq!(
+        sys.frame(1),
+        Rect::new(-1536, 103, 1152, 826),
+        "centred on the left monitor"
+    );
     assert!(!sys.cloaked(1));
     assert!(wm.monitors[1].stash_shown && !wm.monitors[0].stash_shown);
 }
@@ -1530,8 +1791,15 @@ fn stash_key_on_a_stashed_window_brings_it_back_into_the_tiling() {
     assert!(w.stash.is_none() && !w.floating && !w.raised);
     assert_eq!(w.layer, 0);
     assert!(!sys.wins[&2].topmost);
-    assert_eq!((sys.frame(1), sys.frame(2)), tiled, "tiled again, as before");
-    assert!(!wm.monitors[0].stash_shown, "the stash is empty, so nothing is shown");
+    assert_eq!(
+        (sys.frame(1), sys.frame(2)),
+        tiled,
+        "tiled again, as before"
+    );
+    assert!(
+        !wm.monitors[0].stash_shown,
+        "the stash is empty, so nothing is shown"
+    );
     assert_eq!(wm.layer_states(0)[SCRATCH], LayerState::Empty);
 }
 
@@ -1571,7 +1839,10 @@ fn layer_number_key_moves_a_stashed_window_out_to_that_layer() {
     wm.handle_command(&mut sys, Command::ToggleScratch);
     wm.handle_command(&mut sys, Command::MoveToWorkspace(2));
     assert_eq!(wm.windows[&1].layer, 2);
-    assert_eq!(wm.monitors[0].active, 2, "and the view follows, as for any window");
+    assert_eq!(
+        wm.monitors[0].active, 2,
+        "and the view follows, as for any window"
+    );
     assert_eq!(sys.frame(1), AREA);
     assert!(wm.windows[&1].stash.is_none());
 }
@@ -1613,24 +1884,41 @@ fn bar_shows_the_stash_as_occupied_then_active_alongside_the_layer() {
     assert_eq!(wm.layer_states(0)[SCRATCH], LayerState::Empty);
     wm.handle_command(&mut sys, Command::MoveToScratch);
     assert_eq!(wm.layer_states(0)[SCRATCH], LayerState::Occupied);
-    assert_eq!(wm.layer_states(1)[SCRATCH], LayerState::Occupied, "the stash is shared by both monitors");
+    assert_eq!(
+        wm.layer_states(1)[SCRATCH],
+        LayerState::Occupied,
+        "the stash is shared by both monitors"
+    );
     wm.handle_command(&mut sys, Command::ToggleScratch);
     let s = wm.layer_states(0);
     assert_eq!(s[SCRATCH], LayerState::Active);
-    assert_eq!(s[0], LayerState::Active, "the layer underneath is still marked");
+    assert_eq!(
+        s[0],
+        LayerState::Active,
+        "the layer underneath is still marked"
+    );
 }
 
 #[test]
 fn stashed_dialogs_travel_with_their_window() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
-    open(&mut wm, &mut sys, 2, dialog(1, Rect::new(800, 450, 420, 180)));
+    open(
+        &mut wm,
+        &mut sys,
+        2,
+        dialog(1, Rect::new(800, 450, 420, 180)),
+    );
     activate(&mut wm, &mut sys, 1);
     wm.handle_command(&mut sys, Command::MoveToScratch);
     assert!(sys.cloaked(1) && sys.cloaked(2));
     wm.handle_command(&mut sys, Command::ToggleScratch);
     assert!(!sys.cloaked(1) && !sys.cloaked(2));
-    assert_eq!(sys.frame(2), Rect::new(800, 450, 420, 180), "the dialog keeps its own size and place");
+    assert_eq!(
+        sys.frame(2),
+        Rect::new(800, 450, 420, 180),
+        "the dialog keeps its own size and place"
+    );
 }
 
 #[test]
@@ -1647,7 +1935,8 @@ fn stash_survives_exit_cleanly() {
 
 // --------------------------------------------------------------- terminal
 
-const TERMINAL: &str = r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe";
+const TERMINAL: &str =
+    r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal\WindowsTerminal.exe";
 // 60% x 80% of the primary work area, centred.
 const CENTRED: Rect = Rect::new(409, 110, 1229, 883);
 
@@ -1658,8 +1947,16 @@ fn terminal_key_launches_the_terminal_and_its_window_opens_floating() {
     wm.handle_command(&mut sys, Command::OpenTerminal);
     assert_eq!(sys.launched, vec!["wt.exe -w new".to_string()]);
 
-    open(&mut wm, &mut sys, 2, main_window(TERMINAL, Rect::new(200, 200, 1100, 700)));
-    assert!(wm.windows[&2].floating && wm.windows[&2].raised, "not tiled");
+    open(
+        &mut wm,
+        &mut sys,
+        2,
+        main_window(TERMINAL, Rect::new(200, 200, 1100, 700)),
+    );
+    assert!(
+        wm.windows[&2].floating && wm.windows[&2].raised,
+        "not tiled"
+    );
     assert_eq!(sys.frame(2), CENTRED);
     assert!(sys.wins[&2].topmost, "above the tiled windows");
     assert_eq!(sys.frame(1), AREA, "the existing layout is untouched");
@@ -1676,7 +1973,15 @@ fn terminal_from_the_key_opens_here_not_on_its_pinned_layer() {
     use crate::pinned::Pin;
     let (mut wm, mut sys) = setup();
     // The terminal is pinned third; normally its first window goes to layer 3.
-    wm.router.set_pins(&[Pin::default(), Pin::default(), Pin { app_id: String::new(), exe: Some(TERMINAL.into()), pinned: true }]);
+    wm.router.set_pins(&[
+        Pin::default(),
+        Pin::default(),
+        Pin {
+            app_id: String::new(),
+            exe: Some(TERMINAL.into()),
+            pinned: true,
+        },
+    ]);
     wm.handle_command(&mut sys, Command::FocusWorkspace(6));
     wm.handle_command(&mut sys, Command::OpenTerminal);
     open(&mut wm, &mut sys, 1, main_window(TERMINAL, ON_PRIMARY));
@@ -1722,11 +2027,19 @@ fn terminal_float_request_expires() {
 #[test]
 fn terminal_can_be_configured_to_tile_or_to_another_program() {
     let mut sys = Fake::two_monitors();
-    let cfg = Config::parse("[terminal]\ncommand = \"alacritty.exe\"\nwindow_exe = \"alacritty.exe\"\nfloat = false").unwrap();
+    let cfg = Config::parse(
+        "[terminal]\ncommand = \"alacritty.exe\"\nwindow_exe = \"alacritty.exe\"\nfloat = false",
+    )
+    .unwrap();
     let mut wm = Wm::new(cfg, &mut sys);
     wm.handle_command(&mut sys, Command::OpenTerminal);
     assert_eq!(sys.launched, vec!["alacritty.exe".to_string()]);
-    open(&mut wm, &mut sys, 1, main_window(r"C:\tools\alacritty.exe", ON_PRIMARY));
+    open(
+        &mut wm,
+        &mut sys,
+        1,
+        main_window(r"C:\tools\alacritty.exe", ON_PRIMARY),
+    );
     assert!(!wm.windows[&1].floating);
     assert_eq!(sys.frame(1), AREA);
 }
