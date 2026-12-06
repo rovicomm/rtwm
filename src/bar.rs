@@ -202,6 +202,8 @@ pub struct Bar {
     usage_cfg: config::BarUsage,
     /// Width of the usage meter in pixels (scaled).
     usage_width: i32,
+    /// Current usage data for display.
+    usage_data: Option<crate::usage::UsageData>,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -298,6 +300,7 @@ impl Bar {
                 visible: false,
                 usage_cfg,
                 usage_width,
+                usage_data: None,
             })
         }
     }
@@ -396,6 +399,33 @@ impl Bar {
             // Use dummy empty array - will need proper fix later
             let mut dummy_states = [LayerState::Empty; 11];
             self.paint(&text, &dummy_states);
+        }
+    }
+
+    /// Update bar with layer states and usage data.
+    pub fn update_with_usage(
+        &mut self,
+        states: [LayerState; TOTAL_LAYERS],
+        usage_data: &Option<crate::usage::UsageData>,
+    ) {
+        let text = self.clock_text();
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|(t, s)| *t == text && *s == states)
+            && self.visible
+        {
+            return;
+        }
+        // Update usage data (shared across all bars)
+        self.usage_data = usage_data.clone();
+        self.paint(&text, &states);
+        self.last = Some((text, states));
+        if !self.visible {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+            self.visible = true;
         }
     }
 
@@ -531,12 +561,23 @@ impl Bar {
             // Create a separate canvas for the usage meter
             let mut usage_canvas = Canvas::new(usage_w, usage_h);
 
-            // For now, use placeholder values - proper integration will read from app.usage_data
-            let five_pct = 0.0;
-            let week_pct = 0.0;
-            let show_fire = false;
+            // Get usage data from stored value (use defaults if not available)
+            let five_pct = self.usage_data.as_ref().map(|u| u.five_pct).unwrap_or(0.0);
+            let week_pct = self.usage_data.as_ref().map(|u| u.week_pct).unwrap_or(0.0);
 
-            // Parse colors from config (default to bar colors for now)
+            // Format reset times (use empty strings for now - proper formatting needs chrono)
+            let five_reset = "";
+            let week_reset = "";
+
+            // Determine if fire animation should show based on burn rate threshold
+            let fire_rate_threshold = 40u8; // Default from config
+            let show_fire = self
+                .usage_data
+                .as_ref()
+                .map(|u| u.five_pct >= fire_rate_threshold as f32)
+                .unwrap_or(false);
+
+            // Parse colors from config (default to bar colors)
             let bg = self.bg;
             let fg = self.fg;
             let active = self.active;
@@ -545,9 +586,9 @@ impl Bar {
             crate::usage::render::draw_usage_meter(
                 &mut usage_canvas,
                 five_pct,
-                "",
+                five_reset,
                 week_pct,
-                "",
+                week_reset,
                 show_fire,
                 crate::usage::render::UsageMeterConfig { bg, fg, active },
             );

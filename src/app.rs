@@ -544,7 +544,9 @@ impl App {
                 bar.hide();
             } else {
                 // Each bar shows the layers of its own monitor.
-                bar.update(self.wm.layer_states(mon));
+                let layer_states = self.wm.layer_states(mon);
+                // Pass usage data to all bars (they share the same data)
+                bar.update_with_usage(layer_states, &self.usage_data);
                 if self.wm.changed {
                     bar.raise();
                 }
