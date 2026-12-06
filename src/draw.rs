@@ -150,7 +150,7 @@ impl Canvas {
     }
 
     /// A soft glow outside the rounded rectangle, fading to nothing `spread`
-    /// pixels away.
+    /// pixels away. The interior is filled with full opacity.
     pub fn glow_rounded_rect(
         &mut self,
         x: f32,
@@ -164,6 +164,11 @@ impl Canvas {
         if spread <= 0.0 {
             return;
         }
+
+        // Fill the interior with full opacity (the glow effect)
+        self.fill_rounded_rect(x, y, w, h, radius, color);
+
+        // Add soft glow outside the rounded rectangle, fading to nothing `spread` pixels away
         self.for_edge_pixels(x, y, w, h, spread, spread + radius, |c, px, py| {
             let d = rounded_rect_distance(px as f32 + 0.5, py as f32 + 0.5, x, y, w, h, radius);
             if d <= 0.0 || d >= spread {
