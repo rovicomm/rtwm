@@ -94,6 +94,18 @@ The app at taskbar position N belongs on layer N of the primary monitor (positio
 
 `rtwm dump-taskbar` shows the mapping rtwm sees. Apps are matched by their taskbar app id, so two profiles of the same browser pinned separately go to separate layers.
 
+## Signature
+
+Released exes are signed with a self-signed certificate, `CN=Rovicomm` ([assets/rtwm-signing.cer](assets/rtwm-signing.cer), SHA-1 thumbprint `52911BC20CF2008875A8720E2202B080A017485C`). Windows does not know this certificate, so SmartScreen still warns and the exe shows as from an unknown publisher until you trust it. To trust it for your account, in PowerShell:
+
+```powershell
+Import-Certificate -FilePath rtwm-signing.cer -CertStoreLocation Cert:\CurrentUser\Root
+Import-Certificate -FilePath rtwm-signing.cer -CertStoreLocation Cert:\CurrentUser\TrustedPublisher
+(Get-AuthenticodeSignature rtwm.exe).Status   # Valid
+```
+
+Only do this if the thumbprint matches: it makes Windows accept anything signed with that key.
+
 ## Configuration
 
 `%APPDATA%\rtwm\config.toml` is created on first run, with every option commented. `rtwm config-path` prints the location, and the tray menu opens it. The tray menu also has an About entry with the version and a link to the repository.
