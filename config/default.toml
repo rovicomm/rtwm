@@ -52,7 +52,7 @@ empty = "#566076"
 enabled = true
 color = "#2ab4ff"
 width = 2               # line thickness
-glow = 0                # soft glow beyond the line; 0 for a plain line (reduce from 8 to avoid large blue border)
+glow = 8                # soft glow beyond the line; 0 for a plain line
 
 [terminal]
 # alt+shift+enter starts this. Its window opens as a centred float on the layer you
@@ -107,20 +107,13 @@ route_existing = true    # at startup, also send already-open pinned apps to the
 #   alt+shift+e           exit      (restores all windows)
 
 [usage]
-# Enable the Claude usage meter display in the top bar.
-# When enabled, it shows as a small widget on the right side of the bar.
-enabled = true
-# Poll interval in milliseconds (minimum 30s due to API limits).
-poll_interval_ms = 120000
-# Burn rate (%/hour) threshold that triggers fire animation.
-fire_rate = 40
-# Time window (seconds) over which burn rate is measured.
-fire_window_seconds = 600
-# Seconds to show celebration GIF when a window resets.
-reset_celebration_seconds = 6
-# Size of the usage meter widget in pixels at 100% DPI.
-window_size = 160
-# Position within the bar: "left", "right", or "center".
-position = "right"
+# Claude usage meter, shown in the bar after the clock: how much of the 5-hour
+# and 7-day limits is used. Off by default because it reads the sign-in token
+# Claude Code keeps in %USERPROFILE%\.claude\.credentials.json and sends it to
+# api.anthropic.com to ask for the figures. The token is never written or
+# refreshed; when it has expired, run `claude` once.
+enabled = false
+poll_interval_ms = 120000   # how often to ask; at least 30000
+warn_percent = 80           # at or above this the figure is drawn in orange
 
 [keybindings]

@@ -31,6 +31,7 @@ use crate::config;
 use crate::draw::{Canvas, Rgba};
 use crate::geometry::Rect;
 use crate::keys::{layer_label, LAYERS, TOTAL_LAYERS};
+use crate::usage::Meter;
 use crate::wm::{LayerState, MonitorInfo};
 
 const CLASS: PCWSTR = w!("winmgr_bar");
@@ -41,6 +42,10 @@ const MA_NOACTIVATE: isize = 3;
 type ChipSpans = Vec<(i32, i32)>;
 /// Takes the bar's window and the layer index.
 type ClickFn = fn(isize, usize);
+/// What the bar last drew: clock text, layer states, usage meter.
+type Painted = (String, [LayerState; TOTAL_LAYERS], Option<Meter>);
+/// Orange, for a usage figure that is running out.
+const WARN: Rgba = [1.0, 0.62, 0.2, 1.0];
 
 thread_local! {
     /// Horizontal extent of each layer chip in client pixels, for clicks,
@@ -195,15 +200,12 @@ pub struct Bar {
     active: Rgba,
     occupied: Rgba,
     empty: Rgba,
+    warn: Rgba,
+    /// A usage figure at or above this percentage is drawn in `warn`.
+    warn_percent: u8,
     work: Rect,
-    last: Option<(String, [LayerState; TOTAL_LAYERS])>,
+    last: Option<Painted>,
     visible: bool,
-    /// Usage meter configuration.
-    usage_cfg: config::BarUsage,
-    /// Width of the usage meter in pixels (scaled).
-    usage_width: i32,
-    /// Current usage data for display.
-    usage_data: Option<crate::usage::UsageData>,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -229,7 +231,7 @@ fn make_font(face: &[u16], size: f32) -> HFONT {
             Default::default(), // DEFAULT_CHARSET
             Default::default(),
             Default::default(),
-            ANTIALIASED_QUALITY.into(),
+            ANTIALIASED_QUALITY,
             0,
             PCWSTR(face.as_ptr()),
         )
@@ -240,6 +242,7 @@ impl Bar {
     /// Create the bar of the given monitor.
     pub fn create(
         cfg: &config::Bar,
+        warn_percent: u8,
         mon: &MonitorInfo,
         on_click: ClickFn,
         on_tick: fn(),
@@ -276,8 +279,6 @@ impl Bar {
             ON_CLICK.with(|f| *f.borrow_mut() = Some(on_click));
             ON_TICK.with(|f| *f.borrow_mut() = Some(on_tick));
             SetTimer(Some(hwnd), CLOCK_TIMER, 1000, None);
-            let usage_cfg = cfg.usage.clone();
-            let usage_width = (usage_cfg.size as f32 * scale).round() as i32;
             Some(Bar {
                 hwnd,
                 font,
@@ -295,12 +296,11 @@ impl Bar {
                 active: color(&cfg.active),
                 occupied: color(&cfg.occupied),
                 empty: color(&cfg.empty),
+                warn: WARN,
+                warn_percent,
                 work: mon.work,
                 last: None,
                 visible: false,
-                usage_cfg,
-                usage_width,
-                usage_data: None,
             })
         }
     }
@@ -340,19 +340,15 @@ impl Bar {
         out
     }
 
-    /// Redraw if the layers or the clock text changed.
-    pub fn update(&mut self, states: [LayerState; TOTAL_LAYERS]) {
-        let text = self.clock_text();
-        if self
-            .last
-            .as_ref()
-            .is_some_and(|(t, s)| *t == text && *s == states)
-            && self.visible
-        {
+    /// Redraw if the layers, the clock text or the usage meter changed.
+    /// `meter` is `None` when the usage meter is switched off.
+    pub fn update(&mut self, states: [LayerState; TOTAL_LAYERS], meter: Option<Meter>) {
+        let now = (self.clock_text(), states, meter);
+        if self.visible && self.last.as_ref() == Some(&now) {
             return;
         }
-        self.paint(&text, &states);
-        self.last = Some((text, states));
+        self.paint(&now.0, &states, meter);
+        self.last = Some(now);
         if !self.visible {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -388,96 +384,67 @@ impl Bar {
         }
     }
 
-    /// Update usage display on the bar.
-    pub fn update_usage(&mut self, _usage: &crate::usage::UsageData) {
-        // Re-trigger repaint to show updated usage data
-        let text = self.clock_text();
-        if !self.last.as_ref().map_or(false, |(t, _)| *t == text) || !self.visible {
-            // Get layer states from somewhere - this needs to be fixed properly
-            // For now, we'll just force a repaint by clearing the cache
-            self.last = None;
-            // Use dummy empty array - will need proper fix later
-            let mut dummy_states = [LayerState::Empty; 11];
-            self.paint(&text, &dummy_states);
-        }
-    }
-
-    /// Update bar with layer states and usage data.
-    pub fn update_with_usage(
-        &mut self,
-        states: [LayerState; TOTAL_LAYERS],
-        usage_data: &Option<crate::usage::UsageData>,
-    ) {
-        let text = self.clock_text();
-        if self
-            .last
-            .as_ref()
-            .is_some_and(|(t, s)| *t == text && *s == states)
-            && self.visible
-        {
-            return;
-        }
-        // Update usage data (shared across all bars)
-        self.usage_data = usage_data.clone();
-        self.paint(&text, &states);
-        self.last = Some((text, states));
-        if !self.visible {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-            }
-            self.visible = true;
-        }
-    }
-
-    fn paint(&self, text: &str, states: &[LayerState; TOTAL_LAYERS]) {
+    fn paint(&self, text: &str, states: &[LayerState; TOTAL_LAYERS], meter: Option<Meter>) {
         let h = self.height.max(8);
+        let px = |v: f32| (v * self.scale).round() as i32;
         let pad = (h as f32 * 0.42).round() as i32; // side padding inside the pill
-        let chip = h - (4.0 * self.scale).round() as i32; // chip is a circle this wide
-        let chip_gap = (2.0 * self.scale).round() as i32;
-        let sep = (h as f32 * 0.55).round() as i32; // space between chips and clock
+        let chip = h - px(4.0); // chip is a circle this wide
+        let chip_gap = px(2.0);
+        let sep = (h as f32 * 0.55).round() as i32; // space between the bar's sections
                                                     // The stash layer's chip sits a little apart from the numbered ones.
-        let stash_gap = (6.0 * self.scale).round() as i32;
+        let stash_gap = px(6.0);
         let chip_x =
             |i: usize| pad + i as i32 * (chip + chip_gap) + if i >= LAYERS { stash_gap } else { 0 };
         let chips_w = TOTAL_LAYERS as i32 * chip + (TOTAL_LAYERS as i32 - 1) * chip_gap + stash_gap;
         let top = (h - chip) / 2;
         let text16 = wide(text);
+        let segments = meter.map(|m| self.meter_segments(m)).unwrap_or_default();
+        let labels: Vec<Vec<u16>> = segments.iter().map(|s| wide(&s.label)).collect();
 
-        // Measure the clock, then draw all text white-on-black into a mask.
-        let Some(mut probe) = Dib::new(1, 1) else {
+        // Measure the clock and the meter's labels.
+        let Some(probe) = Dib::new(1, 1) else {
             return;
         };
-        let mut size = SIZE::default();
-        unsafe {
+        let measure = |s: &[u16]| {
+            let mut size = SIZE::default();
+            unsafe {
+                let _ = GetTextExtentPoint32W(probe.dc, s, &mut size);
+            }
+            size.cx
+        };
+        let (clock_w, label_w): (i32, Vec<i32>) = unsafe {
             let old = SelectObject(probe.dc, HGDIOBJ(self.font.0));
-            let _ = GetTextExtentPoint32W(probe.dc, &text16, &mut size);
+            let sizes = (
+                measure(&text16),
+                labels.iter().map(|l| measure(l)).collect(),
+            );
             SelectObject(probe.dc, old);
-        }
-        let _ = probe.pixels();
+            sizes
+        };
+        drop(probe);
+
+        // Lay out left to right: chips, clock, then the meter's segments, each
+        // a label followed by a small level gauge.
         let clock_x = pad + chips_w + sep;
-
-        // Calculate total width (chips + clock + optional usage meter)
-        let mut total_width = clock_x + pad + size.cx + pad;
-
-        // Add usage meter width if enabled
-        if self.usage_cfg.enabled {
-            total_width += self.usage_width + 10; // 10px gap
+        let gauge_w = px(26.0);
+        let gauge_h = px(5.0).max(3);
+        let gauge_gap = px(5.0);
+        let mut x = clock_x + clock_w;
+        let mut placed = Vec::with_capacity(segments.len()); // (label x, gauge x)
+        for (seg, lw) in segments.iter().zip(&label_w) {
+            x += sep;
+            let label_x = x;
+            x += lw;
+            let gauge_x = x + gauge_gap;
+            if seg.level.is_some() {
+                x = gauge_x + gauge_w;
+            }
+            placed.push((label_x, gauge_x));
         }
+        let w = x + pad;
 
-        // Build the canvas with layer chips and clock
-        let mut canvas = Canvas::new(total_width, h);
-        let hf = h as f32;
-        canvas.fill_rounded_rect(0.0, 0.0, total_width as f32, hf, hf / 2.0, self.bg);
-        // A hairline rim in the accent colour gives the pill a defined edge.
-        let rim = [self.active[0], self.active[1], self.active[2], 0.22];
-        canvas.stroke_rounded_rect(0.0, 0.0, total_width as f32, hf, hf / 2.0, 1.0, rim);
-
-        let mut chip_spans = Vec::with_capacity(TOTAL_LAYERS);
-        // Dark digit on the accent chip: the background colour, made opaque.
-        let on_active = [self.bg[0], self.bg[1], self.bg[2], 1.0];
-
-        // Create mask for text rendering
-        let Some(mut text_dib) = Dib::new(total_width, h) else {
+        // Draw all text white-on-black into a mask.
+        let Some(mut text_dib) = Dib::new(w, h) else {
             return;
         };
         unsafe {
@@ -501,19 +468,25 @@ impl Bar {
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                 );
             }
-            let mut buf = text16.clone();
-            let mut r = RECT {
-                left: clock_x,
-                top: 0,
-                right: total_width,
-                bottom: h,
+            let line = |text: &[u16], left: i32, width: i32| {
+                let mut buf = text.to_vec();
+                let mut r = RECT {
+                    left,
+                    top: 0,
+                    right: left + width,
+                    bottom: h,
+                };
+                DrawTextW(
+                    dc,
+                    &mut buf,
+                    &mut r,
+                    DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
             };
-            DrawTextW(
-                dc,
-                &mut buf,
-                &mut r,
-                DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
+            line(&text16, clock_x, clock_w);
+            for ((label, lw), (label_x, _)) in labels.iter().zip(&label_w).zip(&placed) {
+                line(label, *label_x, *lw);
+            }
             SelectObject(dc, old);
         }
         let mask: Vec<u8> = text_dib
@@ -522,7 +495,16 @@ impl Bar {
             .map(|p| ((*p >> 8) & 0xFF) as u8)
             .collect();
 
-        // Draw layer chips and clock
+        let mut canvas = Canvas::new(w, h);
+        let hf = h as f32;
+        canvas.fill_rounded_rect(0.0, 0.0, w as f32, hf, hf / 2.0, self.bg);
+        // A hairline rim in the accent colour gives the pill a defined edge.
+        let rim = [self.active[0], self.active[1], self.active[2], 0.22];
+        canvas.stroke_rounded_rect(0.0, 0.0, w as f32, hf, hf / 2.0, 1.0, rim);
+
+        let mut chip_spans = Vec::with_capacity(TOTAL_LAYERS);
+        // Dark digit on the accent chip: the background colour, made opaque.
+        let on_active = [self.bg[0], self.bg[1], self.bg[2], 1.0];
         for (i, state) in states.iter().enumerate() {
             let x = chip_x(i);
             chip_spans.push((x - chip_gap / 2, x + chip + chip_gap / 2 + 1));
@@ -551,134 +533,70 @@ impl Bar {
             };
             canvas.blend_mask(&mask, x, x + chip, color);
         }
-        canvas.blend_mask(&mask, clock_x, total_width, self.fg);
+        canvas.blend_mask(&mask, clock_x, clock_x + clock_w, self.fg);
 
-        // Draw usage meter if enabled
-        if self.usage_cfg.enabled {
-            let usage_w = self.usage_width;
-            let usage_h = h;
-
-            // Create a separate canvas for the usage meter
-            let mut usage_canvas = Canvas::new(usage_w, usage_h);
-
-            // Get usage data from stored value (use defaults if not available)
-            let five_pct = self.usage_data.as_ref().map(|u| u.five_pct).unwrap_or(0.0);
-            let week_pct = self.usage_data.as_ref().map(|u| u.week_pct).unwrap_or(0.0);
-
-            // Format reset times (use empty strings for now - proper formatting needs chrono)
-            let five_reset = "";
-            let week_reset = "";
-
-            // Determine if fire animation should show based on burn rate threshold
-            let fire_rate_threshold = 40u8; // Default from config
-            let show_fire = self
-                .usage_data
-                .as_ref()
-                .map(|u| u.five_pct >= fire_rate_threshold as f32)
-                .unwrap_or(false);
-
-            // Parse colors from config (default to bar colors)
-            let bg = self.bg;
-            let fg = self.fg;
-            let active = self.active;
-
-            // Draw usage meter on the separate canvas
-            crate::usage::render::draw_usage_meter(
-                &mut usage_canvas,
-                five_pct,
-                five_reset,
-                week_pct,
-                week_reset,
-                show_fire,
-                crate::usage::render::UsageMeterConfig { bg, fg, active },
-            );
-
-            // Copy usage meter pixels to the main canvas at the appropriate position
-            match self.usage_cfg.position.as_str() {
-                "right" => {
-                    let usage_x = (clock_x + size.cx + 10) as i32; // After clock with gap
-                    let usage_y = 0;
-
-                    for (y, row) in usage_canvas.px.chunks(usage_w as usize).enumerate() {
-                        for (x, &pixel) in row.iter().enumerate() {
-                            if pixel > 0 {
-                                let dst_x = usage_x + x as i32;
-                                let dst_y = usage_y + y as i32;
-                                canvas.blend(
-                                    dst_x,
-                                    dst_y,
-                                    [
-                                        (pixel >> 24) as f32 / 255.0,
-                                        ((pixel >> 16) & 0xFF) as f32 / 255.0,
-                                        ((pixel >> 8) & 0xFF) as f32 / 255.0,
-                                        (pixel & 0xFF) as f32 / 255.0,
-                                    ],
-                                    1.0,
-                                );
-                            }
-                        }
-                    }
-                }
-                "left" => {
-                    let usage_x = pad; // At the left edge
-                    let usage_y = 0;
-
-                    for (y, row) in usage_canvas.px.chunks(usage_w as usize).enumerate() {
-                        for (x, &pixel) in row.iter().enumerate() {
-                            if pixel > 0 {
-                                let dst_x = usage_x + x as i32;
-                                let dst_y = usage_y + y as i32;
-                                canvas.blend(
-                                    dst_x,
-                                    dst_y,
-                                    [
-                                        (pixel >> 24) as f32 / 255.0,
-                                        ((pixel >> 16) & 0xFF) as f32 / 255.0,
-                                        ((pixel >> 8) & 0xFF) as f32 / 255.0,
-                                        (pixel & 0xFF) as f32 / 255.0,
-                                    ],
-                                    1.0,
-                                );
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    // Default to right position
-                    let usage_x = (clock_x + size.cx + 10) as i32;
-                    let usage_y = 0;
-
-                    for (y, row) in usage_canvas.px.chunks(usage_w as usize).enumerate() {
-                        for (x, &pixel) in row.iter().enumerate() {
-                            if pixel > 0 {
-                                let dst_x = usage_x + x as i32;
-                                let dst_y = usage_y + y as i32;
-                                canvas.blend(
-                                    dst_x,
-                                    dst_y,
-                                    [
-                                        (pixel >> 24) as f32 / 255.0,
-                                        ((pixel >> 16) & 0xFF) as f32 / 255.0,
-                                        ((pixel >> 8) & 0xFF) as f32 / 255.0,
-                                        (pixel & 0xFF) as f32 / 255.0,
-                                    ],
-                                    1.0,
-                                );
-                            }
-                        }
-                    }
-                }
+        for ((seg, lw), (label_x, gauge_x)) in segments.iter().zip(&label_w).zip(&placed) {
+            canvas.blend_mask(&mask, *label_x, label_x + lw, seg.color);
+            let Some(level) = seg.level else { continue };
+            let (gx, gy) = (*gauge_x as f32, (h - gauge_h) as f32 / 2.0);
+            let (gw, gh) = (gauge_w as f32, gauge_h as f32);
+            let track = [self.empty[0], self.empty[1], self.empty[2], 0.45];
+            canvas.fill_rounded_rect(gx, gy, gw, gh, gh / 2.0, track);
+            if level > 0.0 {
+                // Never narrower than a dot, so a small figure still shows.
+                let filled = (gw * level).clamp(gh, gw);
+                canvas.fill_rounded_rect(gx, gy, filled, gh, gh / 2.0, seg.color);
             }
         }
 
         present(
             self.hwnd,
             &canvas,
-            self.work.x + (self.work.w - total_width) / 2,
+            self.work.x + (self.work.w - w) / 2,
             self.work.y + self.y_offset,
         );
         CHIPS.with(|c| c.borrow_mut().insert(self.id(), chip_spans));
     }
+
+    /// The usage meter's parts, left to right.
+    fn meter_segments(&self, meter: Meter) -> Vec<Segment> {
+        match meter {
+            Meter::Values { five, week } => [("5h", five), ("7d", week)]
+                .into_iter()
+                .map(|(name, pct)| Segment {
+                    label: format!("{name} {pct}%"),
+                    color: if pct >= self.warn_percent {
+                        self.warn
+                    } else {
+                        self.fg
+                    },
+                    level: Some(pct as f32 / 100.0),
+                })
+                .collect(),
+            Meter::Waiting => ["5h --", "7d --"]
+                .into_iter()
+                .map(|label| Segment {
+                    label: label.into(),
+                    color: self.empty,
+                    level: Some(0.0),
+                })
+                .collect(),
+            // Dim and without gauges: switched on, but nothing to show.
+            Meter::Failed => vec![Segment {
+                label: "usage ?".into(),
+                color: self.empty,
+                level: None,
+            }],
+        }
+    }
+}
+
+/// One part of the usage meter: a label and, after it, a gauge filled to
+/// `level` (0..1).
+struct Segment {
+    label: String,
+    color: Rgba,
+    level: Option<f32>,
 }
 
 impl Drop for Bar {

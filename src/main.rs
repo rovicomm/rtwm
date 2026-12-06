@@ -215,11 +215,12 @@ fn option_value(args: &[String], name: &str) -> Option<String> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    let command = args
-        .first()
-        .filter(|a| !a.starts_with("--"))
-        .map(String::as_str)
-        .unwrap_or("run");
+    // Options of `run` may come first; anything else must be a command.
+    let command = match args.first().map(String::as_str) {
+        None | Some("--config" | "--no-bar" | "--only") => "run",
+        Some("--help") => "help",
+        Some(other) => other,
+    };
     attach_console();
 
     let code = match command {
@@ -296,81 +297,64 @@ fn main() {
             );
             0
         }
-        "usage" => {
-            let subcommand = args.get(1).map(String::as_str).unwrap_or("help");
-            match subcommand {
-                "fetch" => {
-                    // Fetch usage and print to stdout
-                    init_com();
-                    match crate::usage::auth::ensure_authenticated() {
-                        Ok(_) => {
-                            let fetcher = crate::usage::fetch::Fetcher::new().unwrap_or_else(|e| {
-                                eprintln!("Auth error: {}", e);
-                                std::process::exit(1);
-                            });
-                            match fetcher.fetch() {
-                                Ok(usage) => {
-                                    let now = chrono::Utc::now();
-                                    println!(
-                                        "5h session {:>5.1}%  resets {}",
-                                        usage.five_pct,
-                                        usage.format_reset_short(now)
-                                    );
-                                    println!(
-                                        "7d weekly  {:>5.1}%  resets {}",
-                                        usage.week_pct,
-                                        usage.format_reset_short(now)
-                                    );
-                                }
-                                Err(e) => {
-                                    eprintln!("Error: {}", e);
-                                    std::process::exit(1);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("Auth error: {}", e);
-                            std::process::exit(1);
-                        }
-                    }
+        "usage" => match args.get(1).map(String::as_str) {
+            Some("fetch") => match usage::fetch_now() {
+                Ok(u) => {
+                    let now = chrono::Utc::now();
+                    println!(
+                        "5h session {:>5.1}%  resets in {}",
+                        u.five_pct,
+                        usage::format_reset(u.five_reset, now)
+                    );
+                    println!(
+                        "7d weekly  {:>5.1}%  resets in {}",
+                        u.week_pct,
+                        usage::format_reset(u.week_reset, now)
+                    );
                     0
                 }
-                "auth" => {
-                    // Show authentication status
-                    init_com();
-                    let status = crate::usage::auth::auth_status();
-                    println!("credentials: {}", status.credentials_path);
-                    println!("     source: {}", status.source);
-                    if let Some(secs) = status.expires_in {
-                        let dur = std::time::Duration::from_secs(secs);
-                        let h = dur.as_secs() / 3600;
-                        let m = (dur.as_secs() % 3600) / 60;
-                        println!(" expires in: {}h {}m", h, m);
-                    }
-                    println!();
-                    println!("To authenticate, run 'claude' once.");
-                    0
-                }
-                "enable" | "disable" => {
-                    // Placeholder for start/stop window (can be implemented later)
-                    println!("Usage meter {} is not yet available in CLI.", subcommand);
-                    println!("Enable usage meter by adding [usage] section to config.toml with enabled = true");
-                    0
-                }
-                "help" | "" => {
-                    println!("winmgr usage commands:");
-                    println!("  winmgr usage fetch    Fetch and print current Claude usage");
-                    println!("  winmgr usage auth     Show authentication status");
-                    println!("  winmgr usage enable   Enable the usage meter window (not yet implemented)");
-                    println!("  winmgr usage disable  Disable the usage meter window (not yet implemented)");
-                    0
-                }
-                other => {
-                    eprintln!("winmgr: unknown usage subcommand '{}'", other);
+                Err(e) => {
+                    eprintln!("winmgr: {e}");
                     1
                 }
+            },
+            Some("auth") => {
+                let path = usage::auth::credentials_path();
+                println!("credentials: {}", path.display());
+                match usage::auth::read_token(&path) {
+                    Ok(token) => {
+                        let now = chrono::Utc::now();
+                        let expiry = token
+                            .expires_at_ms
+                            .and_then(chrono::DateTime::from_timestamp_millis);
+                        match expiry {
+                            Some(at) if at <= now => {
+                                println!("      token: expired; run `claude` once to renew it")
+                            }
+                            Some(at) => println!(
+                                "      token: valid for {}",
+                                usage::format_reset(Some(at), now)
+                            ),
+                            None => println!("      token: found"),
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        println!("      token: {e}");
+                        1
+                    }
+                }
             }
-        }
+            _ => {
+                eprintln!(
+                    "usage: winmgr usage fetch | auth
+
+                     The meter in the bar is switched on with
+                     [usage] enabled = true in the configuration file."
+                );
+                1
+            }
+        },
         "config-path" => {
             println!("{}", config::default_path().display());
             0

@@ -19,13 +19,15 @@ cargo build --release
 
 ## Architecture
 
-- **`src/main.rs`**: CLI entrypoint. Subcommands: `run`, `dump`, `dump-taskbar`, `rescue`, `install-autostart`, `uninstall-autostart`, `send <command>`, `test-window`.
+- **`src/main.rs`**: CLI entrypoint. Subcommands: `run`, `dump`, `dump-taskbar`, `rescue`, `install-autostart`, `uninstall-autostart`, `send <command>`, `usage fetch|auth`, `test-window`.
 - **`src/wm.rs`**: Window manager state machine (monitors, layers, tiling tree, focus). Pure logic, tested in `wm_tests.rs`.
 - **`src/platform.rs`**: Win32 implementation of the `Sys` trait. Only this file touches Win32 APIs.
 - **`src/classify.rs`**: Window classification policy (tile/float/ignore). Testable without Win32.
 - **`src/tree.rs`**: Tiling layout tree (splits windows 50/50 by default).
 - **`src/pinned.rs`**: Taskbar pin routing to layers.
 - **`src/bar.rs`**, **`src/taskbar.rs`**, **`src/tray.rs`**: UI components (top bar, taskbar button, tray icon).
+- **`src/draw.rs`**: Software canvas for the bar and the focus highlight. `glow_rounded_rect` must leave the interior untouched: the highlight draws it around a whole window.
+- **`src/usage.rs`**, **`src/usage/`**: Claude usage meter. `auth.rs` reads Claude Code's token (read only), `fetch.rs` makes the HTTPS request. Drawn by `bar.rs` as a segment after the clock.
 
 ## Key Heuristics & Delays
 
@@ -51,6 +53,7 @@ Key sections:
 - `[bar]`: top bar visibility and style
 - `[floating]`: settle_ms, min_tile_width/height, on_self_move (`float`/`retile`)
 - `[pinned]`: taskbar pin routing to layers
+- `[usage]`: Claude usage meter in the bar (enabled, poll_interval_ms, warn_percent). Off by default.
 - `[[rules]]`: per-app overrides (action: `ignore`/`float`/`tile`, layer)
 
 ## Common Issues & Gotchas
@@ -63,6 +66,12 @@ Windows denies moving windows of elevated processes. They float instead of tilin
 
 ### Offscreen windows after kill
 If winmgr is killed while windows are hidden off-screen, run `winmgr rescue` to bring them back.
+
+### Usage meter
+The request blocks, so it runs on a worker thread (`request_usage` in `app.rs`) and hands its answer to the main thread through `USAGE_RESULT` plus a wake-up message. Never call `usage::fetch_now` from the main thread: it owns the keyboard hook. The endpoint is undocumented and the token belongs to Claude Code, so every failure only changes what the bar shows (`usage ?`) and is logged once. The token file is `%USERPROFILE%\.claude\.credentials.json`, key `claudeAiOauth.accessToken`.
+
+### Shipped default config
+`config/default.toml` is embedded and written on first run. Every key in it must exist in `config.rs` (sections reject unknown keys) and match the built-in defaults; `shipped_default_file_parses_and_matches_builtin_defaults` checks this.
 
 ### DPI scaling
 Hidden windows keep the scale factor of the nearest monitor when parked. Parking spots must be clearly nearer to their home monitor than any other.

@@ -8,7 +8,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Mutex;
 
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{
@@ -47,6 +48,7 @@ use crate::platform::{self, HideMethod, WinSys};
 use crate::taskbar;
 use crate::tray;
 use crate::tree::WinId;
+use crate::usage::{self, Meter, UsageData, UsageError};
 use crate::wm::{Event, Outcome, Wm};
 
 const WM_WAKE: u32 = WM_APP + 1;
@@ -58,7 +60,6 @@ const TIMER_PINS: usize = 3;
 const TIMER_USAGE: usize = 4;
 const DISPLAY_DEBOUNCE_MS: u32 = 500;
 const PINS_REFRESH_MS: u32 = 30_000;
-const USAGE_POLL_INTERVAL_MS: u64 = 120_000; // 2 minutes
 
 // WinEvent constants.
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -105,10 +106,10 @@ struct App {
     highlight: Option<Highlight>,
     config_path: PathBuf,
     no_bar: bool,
-    /// Usage data for display in the bar.
-    usage_data: Option<crate::usage::UsageData>,
-    /// When the usage data was last fetched (milliseconds since epoch).
-    usage_last_fetched: u64,
+    /// What the bars show of the usage meter; `None` while it is switched off.
+    meter: Option<Meter>,
+    /// The last usage error logged, so a repeating one is logged once.
+    usage_error: Option<UsageError>,
 }
 
 thread_local! {
@@ -118,7 +119,12 @@ thread_local! {
 }
 
 /// Test aid (WINMGR_ACCEPT_INJECTED=1): react to synthetic key presses too.
-static ACCEPT_INJECTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
+
+/// Answer of the usage worker thread, waiting for the main thread.
+static USAGE_RESULT: Mutex<Option<Result<UsageData, UsageError>>> = Mutex::new(None);
+/// A usage request is under way.
+static USAGE_BUSY: AtomicBool = AtomicBool::new(false);
 
 /// The hidden main window, readable from other threads (console handler).
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -359,10 +365,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
                     refresh_pins();
                 }
-                TIMER_USAGE => {
-                    let _ = KillTimer(Some(hwnd), TIMER_USAGE);
-                    fetch_usage();
-                }
+                // Periodic; the request itself runs on a worker thread.
+                TIMER_USAGE => request_usage(),
                 _ => {}
             }
             LRESULT(0)
@@ -376,7 +380,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_COPYDATA => {
             // `winmgr send <command>` from another process. This is a sent
             // message, so only queue the command here.
-            let cds = &*(lp.0 as *const COPYDATASTRUCT);
+            let Some(cds) = (lp.0 as *const COPYDATASTRUCT).as_ref() else {
+                return LRESULT(0);
+            };
             if cds.dwData == COPYDATA_COMMAND && !cds.lpData.is_null() && cds.cbData < 1024 {
                 let bytes =
                     std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
@@ -443,10 +449,8 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 /// Process everything the hooks queued.
 fn drain() {
-    loop {
-        let Some(msg) = QUEUE.with(|q| q.borrow_mut().pop_front()) else {
-            break;
-        };
+    take_usage_result();
+    while let Some(msg) = QUEUE.with(|q| q.borrow_mut().pop_front()) {
         let outcome = with_app(|app| match msg {
             Msg::Event(ev) => {
                 let layout = |app: &App| {
@@ -545,8 +549,7 @@ impl App {
             } else {
                 // Each bar shows the layers of its own monitor.
                 let layer_states = self.wm.layer_states(mon);
-                // Pass usage data to all bars (they share the same data)
-                bar.update_with_usage(layer_states, &self.usage_data);
+                bar.update(layer_states, self.meter);
                 if self.wm.changed {
                     bar.raise();
                 }
@@ -598,8 +601,15 @@ impl App {
         if self.no_bar || !self.wm.cfg.bar.enabled {
             return;
         }
+        let warn_percent = self.wm.cfg.usage.warn_percent;
         for m in &self.wm.monitors {
-            match Bar::create(&self.wm.cfg.bar, &m.info, bar_clicked, bar_tick) {
+            match Bar::create(
+                &self.wm.cfg.bar,
+                warn_percent,
+                &m.info,
+                bar_clicked,
+                bar_tick,
+            ) {
                 Some(bar) => self.bars.push((m.info.device.clone(), bar)),
                 None => log!("could not create the bar window for {}", m.info.device),
             }
@@ -631,49 +641,90 @@ fn bar_tick() {
     wake();
 }
 
-/// Fetch and update usage data for display in the bar.
-fn fetch_usage() {
+/// Ask for the usage figures on a worker thread. The answer is picked up by
+/// `take_usage_result` once the thread wakes the message loop.
+fn request_usage() {
+    if USAGE_BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("usage".into()).spawn(|| {
+        let result = usage::fetch_now();
+        *USAGE_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        USAGE_BUSY.store(false, Ordering::Release);
+        wake();
+    });
+    if spawned.is_err() {
+        USAGE_BUSY.store(false, Ordering::Release);
+    }
+}
+
+/// Take the worker's answer, if there is one, into the bar's meter.
+fn take_usage_result() {
+    let Some(result) = USAGE_RESULT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    else {
+        return;
+    };
     with_app(|app| {
-        let cfg = &app.wm.cfg;
-        if !cfg.usage.enabled {
+        // Switched off while the request was under way.
+        if app.meter.is_none() {
             return;
         }
-
-        // Check if we should skip this poll (API rate limits)
-        let now_ms = platform::now_ms();
-        if now_ms - app.usage_last_fetched < USAGE_POLL_INTERVAL_MS as u64 {
-            return;
+        let poll = app.wm.cfg.usage.poll_interval_ms;
+        let (meter, wait) = match &result {
+            Ok(data) => (Meter::of(data), poll),
+            Err(e) => {
+                // A passing problem keeps the last figures on screen.
+                let passing = matches!(e, UsageError::Network(_) | UsageError::RateLimited(_));
+                let meter = match app.meter {
+                    Some(m @ Meter::Values { .. }) if passing => m,
+                    _ => Meter::Failed,
+                };
+                let wait = match e {
+                    UsageError::RateLimited(secs) => poll.max((*secs).min(3600) as u32 * 1000),
+                    _ => poll,
+                };
+                (meter, wait)
+            }
+        };
+        let error = result.err();
+        if error != app.usage_error {
+            match &error {
+                Some(e) => log!("usage meter: {e}"),
+                None => log!("usage meter: working again"),
+            }
+            app.usage_error = error;
         }
-
-        match crate::usage::fetch::Fetcher::new() {
-            Ok(fetcher) => {
-                // fetcher.fetch() is now synchronous with ureq
-                let result = fetcher.fetch();
-                match result {
-                    Ok(usage) => {
-                        // Clone usage data before storing, as it doesn't implement Copy
-                        app.usage_data = Some(usage);
-                        // Update all bars with the new usage data
-                        for (_, bar) in &mut app.bars {
-                            // Create dummy layer states - they'll be overwritten by next refresh_bar call
-                            let dummy_states: [crate::wm::LayerState; 11] =
-                                [crate::wm::LayerState::Empty; 11];
-                            // Clone usage_data for each bar since it doesn't implement Copy
-                            bar.update_with_usage(dummy_states, &app.usage_data);
-                        }
-                        app.usage_last_fetched = now_ms;
-                    }
-                    Err(_) => {
-                        // Fetch failed (e.g., not authenticated), skip update
-                        // The data will be refreshed on next successful poll
-                    }
-                }
-            }
-            Err(_) => {
-                // Not authenticated, no usage data available
-            }
+        app.meter = Some(meter);
+        unsafe {
+            SetTimer(Some(main_hwnd()), TIMER_USAGE, wait, None);
         }
     });
+}
+
+/// Start or stop the usage meter as the configuration says.
+fn apply_usage_config() {
+    let enabled = with_app(|app| {
+        let cfg = &app.wm.cfg.usage;
+        if cfg.enabled {
+            app.meter.get_or_insert(Meter::Waiting);
+            unsafe {
+                SetTimer(Some(main_hwnd()), TIMER_USAGE, cfg.poll_interval_ms, None);
+            }
+        } else {
+            app.meter = None;
+            app.usage_error = None;
+            unsafe {
+                let _ = KillTimer(Some(main_hwnd()), TIMER_USAGE);
+            }
+        }
+        cfg.enabled
+    });
+    if enabled == Some(true) {
+        request_usage();
+    }
 }
 
 fn apply_config_side_effects(cfg: &Config) {
@@ -740,6 +791,7 @@ fn reload() {
                 app.make_bars();
                 app.make_highlight();
             });
+            apply_usage_config();
             refresh_pins();
             log!("configuration reloaded from {}", path.display());
         }
@@ -878,21 +930,14 @@ pub fn run(opts: Options) -> Result<(), String> {
             highlight: None,
             config_path: opts.config_path,
             no_bar: opts.no_bar,
-            usage_data: None,
-            usage_last_fetched: 0,
+            meter: None,
+            usage_error: None,
         };
         app.make_bars();
         app.make_highlight();
 
-        // Start usage fetch timer if enabled
-        let cfg = &app.wm.cfg;
-        if cfg.usage.enabled {
-            unsafe {
-                SetTimer(Some(hwnd), TIMER_USAGE, USAGE_POLL_INTERVAL_MS as u32, None);
-            }
-        }
-
         APP.with(|a| *a.borrow_mut() = Some(app));
+        apply_usage_config();
         SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
         tray::add(hwnd);
 

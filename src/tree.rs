@@ -319,7 +319,7 @@ impl Tree {
                 continue;
             }
             let key = (dist, -overlap);
-            if best.map_or(true, |b| key < (b.0, b.1)) {
+            if best.is_none_or(|b| key < (b.0, b.1)) {
                 best = Some((key.0, key.1, *w));
             }
         }

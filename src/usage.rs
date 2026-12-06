@@ -1,200 +1,215 @@
-//! Usage meter core logic: fetching, parsing, and storing Claude API usage data.
+//! Claude usage meter: how much of the 5-hour and 7-day limits is used.
 //!
-//! This module integrates with GeekMagic's usage meter functionality to display
-//! real-time Claude API usage statistics (5-hour session and 7-day weekly limits).
+//! The figures come from the endpoint Claude Code itself asks, with the
+//! sign-in token Claude Code keeps on disk (`auth.rs`). That endpoint is not a
+//! documented API, so everything here fails soft: an error only changes what
+//! the bar shows.
 
 pub mod auth;
 pub mod fetch;
-pub mod render;
-pub mod window;
 
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-/// Raw response from Anthropic's OAuth usage endpoint.
+/// The server's answer. Fields are read leniently so that a change in one of
+/// them does not lose the others.
 #[derive(Debug, Deserialize)]
-pub struct RawUsage {
-    five_hour: Option<FiveHour>,
-    seven_day: Option<SevenDay>,
+struct RawUsage {
+    five_hour: Option<RawWindow>,
+    seven_day: Option<RawWindow>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct FiveHour {
-    utilization: Option<f64>,
-    resets_at: Option<String>,
+struct RawWindow {
+    utilization: Option<serde_json::Value>,
+    resets_at: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct SevenDay {
-    utilization: Option<f64>,
-    resets_at: Option<String>,
+impl RawWindow {
+    fn percent(&self) -> f32 {
+        self.utilization
+            .as_ref()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0) as f32
+    }
+
+    fn reset(&self) -> Option<DateTime<Utc>> {
+        let text = self.resets_at.as_ref()?.as_str()?;
+        DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|t| t.with_timezone(&Utc))
+    }
 }
 
-/// Processed usage data for display.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UsageData {
-    /// 5-hour session percentage (0-100).
+    /// Share of the 5-hour limit used, 0..100.
     pub five_pct: f32,
-    /// When the 5-hour window resets.
     pub five_reset: Option<DateTime<Utc>>,
-    /// 7-day weekly percentage (0-100).
+    /// Share of the 7-day limit used, 0..100.
     pub week_pct: f32,
-    /// When the 7-day window resets.
     pub week_reset: Option<DateTime<Utc>>,
 }
 
 impl UsageData {
-    /// Format reset time for display in user-friendly format.
-    pub fn format_reset(&self, now: DateTime<Utc>) -> String {
-        match self.five_reset {
-            None => "unknown".to_string(),
-            Some(reset) => {
-                let secs = (reset - now).num_seconds();
-                if secs <= 0 {
-                    "soon".to_string()
-                } else if secs < 3600 {
-                    // Less than 1 hour: show minutes
-                    let mins = secs / 60;
-                    let secs_rem = secs % 60;
-                    format!("in {}m {}s", mins, secs_rem)
-                } else if secs < 86400 {
-                    // Less than 1 day: show hours and minutes
-                    let hours = secs / 3600;
-                    let mins = (secs % 3600) / 60;
-                    format!("in {}h {}m", hours, mins)
-                } else {
-                    // More than a day: show full datetime
-                    reset.format("%a %d %b %H:%M").to_string()
-                }
-            }
+    pub fn parse(body: &str) -> Result<UsageData, UsageError> {
+        let raw: RawUsage = serde_json::from_str(body)
+            .map_err(|e| UsageError::Api(format!("unexpected answer: {e}")))?;
+        if raw.five_hour.is_none() && raw.seven_day.is_none() {
+            return Err(UsageError::Api("the answer holds no usage figures".into()));
         }
+        let (five_pct, five_reset) = raw
+            .five_hour
+            .map_or((0.0, None), |w| (w.percent(), w.reset()));
+        let (week_pct, week_reset) = raw
+            .seven_day
+            .map_or((0.0, None), |w| (w.percent(), w.reset()));
+        Ok(UsageData {
+            five_pct,
+            five_reset,
+            week_pct,
+            week_reset,
+        })
     }
+}
 
-    /// Format reset time for short display (just the minutes).
-    pub fn format_reset_short(&self, now: DateTime<Utc>) -> String {
-        match self.five_reset {
-            None => "??".to_string(),
-            Some(reset) => {
-                let secs = (reset - now).num_seconds();
-                if secs <= 0 {
-                    "done".to_string()
-                } else if secs < 3600 {
-                    format!("{}m", secs / 60 + if secs % 60 == 0 { 0 } else { 1 })
-                } else {
-                    let hours = secs / 3600;
-                    let mins = (secs % 3600) / 60;
-                    format!("{}h {}m", hours, mins)
-                }
-            }
+/// How long until a limit resets, for people: "42m", "3h 5m", "2d 4h".
+pub fn format_reset(reset: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    let Some(reset) = reset else {
+        return "unknown".into();
+    };
+    let secs = (reset - now).num_seconds();
+    if secs <= 0 {
+        return "now".into();
+    }
+    // Round up so "in 0m" never shows while time is left.
+    let mins = (secs + 59) / 60;
+    if mins < 60 {
+        format!("{mins}m")
+    } else if mins < 24 * 60 {
+        format!("{}h {}m", mins / 60, mins % 60)
+    } else {
+        format!("{}d {}h", mins / (24 * 60), mins % (24 * 60) / 60)
+    }
+}
+
+/// What the bar shows of the meter. Whole percentages, so the bar repaints
+/// only when a figure it displays changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Meter {
+    /// Switched on, no answer yet.
+    Waiting,
+    Values {
+        five: u8,
+        week: u8,
+    },
+    /// The last attempt failed and there is nothing to show.
+    Failed,
+}
+
+impl Meter {
+    pub fn of(data: &UsageData) -> Meter {
+        let whole = |p: f32| p.round().clamp(0.0, 100.0) as u8;
+        Meter::Values {
+            five: whole(data.five_pct),
+            week: whole(data.week_pct),
         }
     }
 }
 
-/// Authentication state for display.
-#[derive(Debug, Clone)]
-pub struct AuthState {
-    /// Path to credentials file.
-    pub credentials_path: String,
-    /// Source of the token (cached, OAuth, etc.).
-    pub source: String,
-    /// Seconds until expiration, or None if not tracked.
-    pub expires_in: Option<u64>,
-}
-
-/// Errors that can occur when fetching usage data.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UsageError {
-    /// Not authenticated with Claude Code (no credentials file).
-    NotAuthenticated,
-    /// Authentication failed for some reason.
-    AuthFailed(String),
-    /// Rate limited by the API. Contains retry-after seconds.
+    /// Claude Code has not signed in on this machine.
+    NotSignedIn,
+    /// There is a token but it cannot be used (unreadable, expired, refused).
+    Auth(String),
+    /// The server asked to wait this many seconds.
     RateLimited(u64),
-    /// Network error.
-    Network(std::io::Error),
-    /// API returned an unexpected error.
-    ApiError(String),
+    Network(String),
+    Api(String),
 }
 
 impl std::fmt::Display for UsageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UsageError::NotAuthenticated => write!(
-                f,
-                "Not authenticated with Claude Code. Run 'claude' once to authenticate."
-            ),
-            UsageError::AuthFailed(msg) => write!(f, "Authentication failed: {}", msg),
-            UsageError::RateLimited(secs) => write!(f, "Rate limited. Retry after {}s", secs),
-            UsageError::Network(err) => write!(f, "Network error: {}", err),
-            UsageError::ApiError(msg) => write!(f, "API error: {}", msg),
+            UsageError::NotSignedIn => {
+                write!(f, "Claude Code is not signed in; run `claude` once")
+            }
+            UsageError::Auth(msg) => write!(f, "sign-in problem: {msg}"),
+            UsageError::RateLimited(secs) => write!(f, "rate limited, retry in {secs}s"),
+            UsageError::Network(msg) => write!(f, "network error: {msg}"),
+            UsageError::Api(msg) => write!(f, "server error: {msg}"),
         }
     }
 }
 
-impl std::error::Error for UsageError {}
+/// Read the token and ask for the figures. Blocks on the network: call it
+/// from a worker thread, never from the window manager's thread.
+pub fn fetch_now() -> Result<UsageData, UsageError> {
+    let now_ms = Utc::now().timestamp_millis();
+    let token = auth::read_token(&auth::credentials_path())?;
+    token.check_fresh(now_ms)?;
+    fetch::fetch(&token.access)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn format_reset_short_less_than_minute() {
-        let now = chrono::Utc::now();
-        let one_min_away = now + chrono::Duration::minutes(1);
+    const BODY: &str = r#"{
+        "five_hour": {"utilization": 41.6, "resets_at": "2026-01-01T12:00:00Z"},
+        "seven_day": {"utilization": 18.2, "resets_at": "2026-01-05T08:30:00+00:00"},
+        "something_new": {"utilization": 3}
+    }"#;
 
-        // Create a UsageData with a reset time 59 seconds away
-        let data = UsageData {
-            five_pct: 50.0,
-            five_reset: Some(one_min_away),
-            week_pct: 25.0,
-            week_reset: None,
-        };
-
-        let result = data.format_reset_short(now);
-        // Should show "in 1m" or similar format for less than an hour
-        assert!(result.contains("1m") || result.starts_with("in 1"));
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .with_timezone(&Utc)
     }
 
     #[test]
-    fn format_reset_short_more_than_hour() {
-        let now = chrono::Utc::now();
-        let two_hours_away = now + chrono::Duration::hours(2);
-
-        let data = UsageData {
-            five_pct: 50.0,
-            five_reset: Some(two_hours_away),
-            week_pct: 25.0,
-            week_reset: None,
-        };
-
-        let result = data.format_reset_short(now);
-        assert!(result.starts_with("2h"));
+    fn answer_is_parsed_and_unknown_fields_are_ignored() {
+        let u = UsageData::parse(BODY).unwrap();
+        assert!((u.five_pct - 41.6).abs() < 0.01);
+        assert!((u.week_pct - 18.2).abs() < 0.01);
+        assert_eq!(u.five_reset, Some(at("2026-01-01T12:00:00Z")));
+        assert_eq!(u.week_reset, Some(at("2026-01-05T08:30:00Z")));
+        assert_eq!(Meter::of(&u), Meter::Values { five: 42, week: 18 });
     }
 
     #[test]
-    fn format_reset_none() {
-        let now = chrono::Utc::now();
-
-        let data = UsageData {
-            five_pct: 50.0,
-            five_reset: None,
-            week_pct: 25.0,
-            week_reset: None,
-        };
-
-        assert_eq!(data.format_reset_short(now), "??");
+    fn a_missing_or_odd_reset_time_does_not_lose_the_figures() {
+        let u = UsageData::parse(
+            r#"{"five_hour": {"utilization": 7, "resets_at": null},
+                "seven_day": {"utilization": 9.5, "resets_at": "next tuesday"}}"#,
+        )
+        .unwrap();
+        assert_eq!((u.five_pct, u.five_reset), (7.0, None));
+        assert_eq!((u.week_pct, u.week_reset), (9.5, None));
+        let u = UsageData::parse(r#"{"five_hour": {"utilization": 250}}"#).unwrap();
+        assert_eq!(Meter::of(&u), Meter::Values { five: 100, week: 0 });
     }
 
     #[test]
-    fn usage_error_display() {
-        assert_eq!(
-            UsageError::NotAuthenticated.to_string(),
-            "Not authenticated with Claude Code. Run 'claude' once to authenticate."
-        );
+    fn an_answer_without_figures_is_an_error() {
+        assert!(matches!(UsageData::parse("{}"), Err(UsageError::Api(_))));
+        assert!(matches!(
+            UsageData::parse("<html>"),
+            Err(UsageError::Api(_))
+        ));
+    }
 
-        assert_eq!(
-            UsageError::RateLimited(30).to_string(),
-            "Rate limited. Retry after 30s"
-        );
+    #[test]
+    fn reset_times_read_naturally() {
+        let now = at("2026-01-01T10:00:00Z");
+        let after = |secs: i64| format_reset(Some(now + chrono::Duration::seconds(secs)), now);
+        assert_eq!(format_reset(None, now), "unknown");
+        assert_eq!(after(-5), "now");
+        assert_eq!(after(20), "1m");
+        assert_eq!(after(60), "1m");
+        assert_eq!(after(61), "2m");
+        assert_eq!(after(2 * 3600 + 5 * 60), "2h 5m");
+        assert_eq!(after(2 * 86400 + 4 * 3600), "2d 4h");
     }
 }

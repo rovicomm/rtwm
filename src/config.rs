@@ -110,30 +110,6 @@ pub struct Bar {
     pub active: String,
     pub occupied: String,
     pub empty: String,
-    /// Usage meter configuration integrated into the bar.
-    #[serde(default)]
-    pub usage: BarUsage,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct BarUsage {
-    /// Enable the usage meter display in the top bar.
-    pub enabled: bool,
-    /// Position of the usage meter within the bar: "left", "right", or "center".
-    pub position: String,
-    /// Width of the usage meter in pixels at 100% scaling.
-    pub size: i32,
-}
-
-impl Default for BarUsage {
-    fn default() -> Self {
-        Self {
-            enabled: true, // Enable by default in bar
-            position: "right".into(),
-            size: 160, // Width at 100% DPI
-        }
-    }
 }
 
 impl Default for Bar {
@@ -151,7 +127,6 @@ impl Default for Bar {
             active: "#2ab4ff".into(),
             occupied: "#7fc4ee".into(),
             empty: "#566076".into(),
-            usage: BarUsage::default(),
         }
     }
 }
@@ -231,46 +206,27 @@ impl Default for Pinned {
     }
 }
 
-/// Usage meter configuration.
+/// The Claude usage meter shown in the bar after the clock.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Usage {
-    /// Enable the usage meter window and bar display.
+    /// Off by default: it reads Claude Code's sign-in token and asks
+    /// Anthropic's servers for the account's usage.
     pub enabled: bool,
-    /// Poll interval in milliseconds (minimum 30s due to API limits).
-    #[serde(alias = "poll_interval")]
-    pub poll_interval_ms: u64,
-    /// Burn rate (%/hour) threshold that triggers fire animation.
-    pub fire_rate: u8,
-    /// Time window (seconds) over which burn rate is measured.
-    pub fire_window_seconds: u64,
-    /// Seconds to show celebration GIF when a window resets.
-    pub reset_celebration_seconds: u64,
-    /// Size of the desktop usage window in pixels.
-    #[serde(default = "default_window_size")]
-    pub window_size: i32,
-    /// Window title text.
-    #[serde(default = "default_window_title")]
-    pub window_title: String,
+    /// How often to ask, in milliseconds. At least 30 seconds.
+    pub poll_interval_ms: u32,
+    /// A figure at or above this percentage is drawn in the warning colour.
+    pub warn_percent: u8,
 }
 
-fn default_window_size() -> i32 {
-    240
-}
-fn default_window_title() -> String {
-    "Claude Usage".to_string()
-}
+pub const USAGE_MIN_POLL_MS: u32 = 30_000;
 
 impl Default for Usage {
     fn default() -> Self {
         Self {
-            enabled: false,            // opt-in by default
-            poll_interval_ms: 120_000, // 2 minutes
-            fire_rate: 40,
-            fire_window_seconds: 600,
-            reset_celebration_seconds: 6,
-            window_size: 240,
-            window_title: "Claude Usage".into(),
+            enabled: false,
+            poll_interval_ms: 120_000,
+            warn_percent: 80,
         }
     }
 }
@@ -465,6 +421,40 @@ impl Config {
             return Err(format!(
                 "floating.on_self_move must be 'float' or 'retile', got '{}'",
                 self.floating.on_self_move
+            ));
+        }
+        for (name, v, max) in [
+            ("general.inner_gap", self.general.inner_gap, 500),
+            ("general.outer_gap", self.general.outer_gap, 500),
+            ("general.top_gap", self.general.top_gap, 500),
+            ("bar.y_offset", self.bar.y_offset, 500),
+        ] {
+            if !(0..=max).contains(&v) {
+                return Err(format!("{name} must be between 0 and {max}, got {v}"));
+            }
+        }
+        if !(8..=200).contains(&self.bar.height) {
+            return Err(format!(
+                "bar.height must be between 8 and 200, got {}",
+                self.bar.height
+            ));
+        }
+        if !(4.0..=100.0).contains(&self.bar.font_size) {
+            return Err(format!(
+                "bar.font_size must be between 4 and 100, got {}",
+                self.bar.font_size
+            ));
+        }
+        if self.usage.poll_interval_ms < USAGE_MIN_POLL_MS {
+            return Err(format!(
+                "usage.poll_interval_ms must be at least {USAGE_MIN_POLL_MS}, got {}",
+                self.usage.poll_interval_ms
+            ));
+        }
+        if self.usage.warn_percent > 100 {
+            return Err(format!(
+                "usage.warn_percent must be 0..100, got {}",
+                self.usage.warn_percent
             ));
         }
         self.route_mode()?;
@@ -750,6 +740,31 @@ mod tests {
         );
         assert!(Config::parse("[bar]\nreserve_space = true\n[highlight]\nglow = 0").is_ok());
         assert!(Config::parse("this is not toml").is_err());
+    }
+
+    #[test]
+    fn usage_meter_is_opt_in_and_checked() {
+        let c = Config::parse("").unwrap();
+        assert!(!c.usage.enabled, "nobody's token is read unless they ask");
+        assert!(
+            !Config::parse(DEFAULT_CONFIG).unwrap().usage.enabled,
+            "the shipped file must not switch it on either"
+        );
+        let c = Config::parse("[usage]\nenabled = true\npoll_interval_ms = 60000").unwrap();
+        assert!(c.usage.enabled);
+        assert_eq!(c.usage.poll_interval_ms, 60_000);
+        assert!(Config::parse("[usage]\npoll_interval_ms = 5000").is_err());
+        assert!(Config::parse("[usage]\nwarn_percent = 101").is_err());
+        assert!(Config::parse("[usage]\nposition = \"right\"").is_err());
+    }
+
+    #[test]
+    fn sizes_are_bounded() {
+        assert!(Config::parse("[general]\ntop_gap = 100000000").is_err());
+        assert!(Config::parse("[general]\nouter_gap = -1").is_err());
+        assert!(Config::parse("[general]\ninner_gap = 0\nouter_gap = 0\ntop_gap = 0").is_ok());
+        assert!(Config::parse("[bar]\nheight = 0").is_err());
+        assert!(Config::parse("[bar]\nfont_size = 0.0").is_err());
     }
 
     #[test]

@@ -241,7 +241,7 @@ pub fn match_button_to_shortcut<'a>(
                 && button[n.len()..]
                     .chars()
                     .next()
-                    .map_or(true, |c| !c.is_alphanumeric())
+                    .is_none_or(|c| !c.is_alphanumeric())
         })
         .max_by_key(|(name, _)| name.len())
         .map(|(_, exe)| exe.as_str())

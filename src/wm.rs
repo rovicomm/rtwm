@@ -429,7 +429,14 @@ impl Wm {
             .or(l.last_focused)
             .filter(|t| l.tree.contains(*t))
             .or_else(|| l.tree.windows().last().copied());
-        let dir = l.next_dir.unwrap_or_else(|| {
+        // A direction chosen with the key holds for one split. The first
+        // window of a layer splits nothing, so it leaves the choice standing.
+        let chosen = if target.is_some() {
+            l.next_dir.take()
+        } else {
+            l.next_dir
+        };
+        let dir = chosen.unwrap_or_else(|| {
             // Split the longer side of the window being halved.
             let r = target
                 .and_then(|t| l.tree.rect_of(t, area, gap))
@@ -463,7 +470,11 @@ impl Wm {
         };
         let (mon, layer, floating, minimized) = (w.monitor, w.layer, w.floating, w.minimized);
         if floating {
-            self.monitors[mon].layers[layer].floating.push(win);
+            // Already listed when a float that was adopted minimized comes back.
+            let list = &mut self.monitors[mon].layers[layer].floating;
+            if !list.contains(&win) {
+                list.push(win);
+            }
         } else if !minimized {
             self.insert_tiled(win, mon, layer, target);
         }

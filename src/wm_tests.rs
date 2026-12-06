@@ -801,6 +801,28 @@ fn minimize_frees_the_tile_and_restore_takes_one_again() {
 }
 
 #[test]
+fn a_float_adopted_minimized_is_listed_once_when_it_comes_back() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    let float = WindowInfo {
+        has_owner: false,
+        owner: 0,
+        ..dialog(0, ON_PRIMARY)
+    };
+    sys.add(2, float);
+    sys.wins.get_mut(&2).unwrap().minimized = true;
+    wm.handle_event(&mut sys, Event::Shown(2));
+    sys.now += 400;
+    wm.handle_event(&mut sys, Event::Tick);
+    assert!(wm.windows[&2].floating && wm.windows[&2].minimized);
+    sys.wins.get_mut(&2).unwrap().minimized = false;
+    wm.handle_event(&mut sys, Event::MinimizeEnd(2));
+    let w = &wm.windows[&2];
+    let listed = &wm.monitors[w.monitor].layers[w.layer].floating;
+    assert_eq!(listed.iter().filter(|f| **f == 2).count(), 1, "{listed:?}");
+}
+
+#[test]
 fn dragging_a_window_onto_another_swaps_them() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
@@ -998,6 +1020,22 @@ fn toggle_direction_with_one_window_sets_the_next_split() {
         sys.frame(2).x,
         "stacked instead of side by side"
     );
+    // The choice held for that one split: the third window halves the wide
+    // lower tile the usual way, side by side.
+    assert_eq!(wm.monitors[0].layers[0].next_dir, None);
+    open(&mut wm, &mut sys, 3, main_window(TERMINAL, ON_PRIMARY));
+    assert_eq!(sys.frame(2).y, sys.frame(3).y);
+    assert_ne!(sys.frame(2).x, sys.frame(3).x);
+}
+
+#[test]
+fn toggle_direction_on_an_empty_layer_waits_for_the_second_window() {
+    let (mut wm, mut sys) = setup();
+    wm.handle_command(&mut sys, Command::ToggleDirection);
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    assert_eq!(sys.frame(1), AREA, "one window has nothing to split");
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    assert_eq!(sys.frame(1).x, sys.frame(2).x, "stacked");
 }
 
 #[test]
