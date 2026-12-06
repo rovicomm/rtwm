@@ -44,7 +44,16 @@ impl Canvas {
         }
     }
 
+    /// Get the alpha channel (0..1) at a pixel location.
     #[cfg(test)]
+    pub fn alpha_at(&self, x: i32, y: i32) -> f32 {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return 0.0;
+        }
+        (self.px[(y * self.w + x) as usize] >> 24) as f32 / 255.0
+    }
+
+    #[cfg(not(test))]
     pub fn alpha_at(&self, x: i32, y: i32) -> f32 {
         (self.px[(y * self.w + x) as usize] >> 24) as f32 / 255.0
     }

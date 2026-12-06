@@ -31,6 +31,7 @@ use crate::config;
 use crate::draw::{Canvas, Rgba};
 use crate::geometry::Rect;
 use crate::keys::{layer_label, LAYERS, TOTAL_LAYERS};
+// UsageData is not used in this file - removed unused import
 use crate::wm::{LayerState, MonitorInfo};
 
 const CLASS: PCWSTR = w!("winmgr_bar");
