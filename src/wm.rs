@@ -39,7 +39,7 @@ pub struct MonitorInfo {
     pub dpi: u32,
 }
 
-/// Everything winmgr needs from the operating system.
+/// Everything rtwm needs from the operating system.
 pub trait Sys {
     fn now_ms(&self) -> u64;
     /// Properties of a window, or `None` if it no longer exists.
@@ -58,7 +58,7 @@ pub trait Sys {
     /// Record the window's current placement so `restore` can put it back.
     fn remember(&mut self, win: WinId);
     /// Move the window so its visible frame is exactly `rect`. Returns false
-    /// if the system refuses to let winmgr move this window at all (for
+    /// if the system refuses to let rtwm move this window at all (for
     /// example a window of an elevated process).
     fn set_rect(&mut self, win: WinId, rect: Rect) -> bool;
     /// Hide (`true`) or show a window without the app noticing.
@@ -1107,7 +1107,7 @@ impl Wm {
                 }
             }
             Event::Hidden(win) => {
-                // Hiding done by winmgr itself must not drop the window.
+                // Hiding done by rtwm itself must not drop the window.
                 if self.windows.get(&win).is_some_and(|w| w.cloaked) {
                     return;
                 }
@@ -1578,7 +1578,7 @@ impl Wm {
     }
 
     /// The window a "move the focused window" command acts on: the focused
-    /// one, else the foreground window if winmgr manages it.
+    /// one, else the foreground window if rtwm manages it.
     fn window_to_move(&self, sys: &dyn Sys) -> Option<WinId> {
         let win = self
             .focused

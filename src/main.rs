@@ -1,4 +1,4 @@
-//! winmgr: a small tiling window manager for Windows 11 with per-monitor
+//! rtwm: a small tiling window manager for Windows 11 with per-monitor
 //! layers, a top bar, and pinned-app routing.
 
 // No console window when started at login or from Explorer. When started from
@@ -30,20 +30,20 @@ use std::path::PathBuf;
 use classify::{classify, Policy};
 
 const HELP: &str = "\
-winmgr - tiling window manager with per-monitor layers
+rtwm - tiling window manager with per-monitor layers
 
 USAGE
-  winmgr [run] [--config <file>] [--no-bar] [--only <exe>]
-  winmgr dump [--all]          list monitors and windows with tile/float verdicts
-  winmgr dump-taskbar [--tree] show which taskbar position maps to which layer
-  winmgr send <command>        run a command in the running winmgr, e.g. send focus_workspace 2
-  winmgr rescue                bring back windows stranded off-screen
-  winmgr install-autostart     start winmgr when you sign in
-  winmgr uninstall-autostart
-  winmgr usage fetch           fetch and print current Claude usage
-  winmgr usage auth            show authentication status
-  winmgr config-path           print the configuration file location
-  winmgr help
+  rtwm [run] [--config <file>] [--no-bar] [--only <exe>]
+  rtwm dump [--all]          list monitors and windows with tile/float verdicts
+  rtwm dump-taskbar [--tree] show which taskbar position maps to which layer
+  rtwm send <command>        run a command in the running rtwm, e.g. send focus_workspace 2
+  rtwm rescue                bring back windows stranded off-screen
+  rtwm install-autostart     start rtwm when you sign in
+  rtwm uninstall-autostart
+  rtwm usage fetch           fetch and print current Claude usage
+  rtwm usage auth            show authentication status
+  rtwm config-path           print the configuration file location
+  rtwm help
 
 OPTIONS
   --config <file>  use this configuration file
@@ -237,7 +237,7 @@ fn main() {
                 Ok(()) => 0,
                 Err(e) => {
                     log!("cannot start: {e}");
-                    eprintln!("winmgr: {e}");
+                    eprintln!("rtwm: {e}");
                     2
                 }
             }
@@ -257,11 +257,11 @@ fn main() {
         }
         "install-autostart" => match autostart::install() {
             Ok(cmd) => {
-                println!("winmgr will start when you sign in: {cmd}");
+                println!("rtwm will start when you sign in: {cmd}");
                 0
             }
             Err(e) => {
-                eprintln!("winmgr: could not install autostart: {e}");
+                eprintln!("rtwm: could not install autostart: {e}");
                 1
             }
         },
@@ -271,7 +271,7 @@ fn main() {
                 0
             }
             Err(e) => {
-                eprintln!("winmgr: could not remove autostart: {e}");
+                eprintln!("rtwm: could not remove autostart: {e}");
                 1
             }
         },
@@ -280,13 +280,13 @@ fn main() {
             match app::send_command(&text) {
                 Ok(()) => 0,
                 Err(e) => {
-                    eprintln!("winmgr: {e}");
+                    eprintln!("rtwm: {e}");
                     1
                 }
             }
         }
         "test-window" => {
-            let title = args.get(1).cloned().unwrap_or_else(|| "winmgr test".into());
+            let title = args.get(1).cloned().unwrap_or_else(|| "rtwm test".into());
             let num = |i: usize, d: i32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
             app::test_window(
                 &title,
@@ -314,7 +314,7 @@ fn main() {
                     0
                 }
                 Err(e) => {
-                    eprintln!("winmgr: {e}");
+                    eprintln!("rtwm: {e}");
                     1
                 }
             },
@@ -347,7 +347,7 @@ fn main() {
             }
             _ => {
                 eprintln!(
-                    "usage: winmgr usage fetch | auth
+                    "usage: rtwm usage fetch | auth
 
                      The meter in the bar is switched on with
                      [usage] enabled = true in the configuration file."
@@ -364,7 +364,7 @@ fn main() {
             0
         }
         other => {
-            eprintln!("winmgr: unknown command '{other}'\n\n{HELP}");
+            eprintln!("rtwm: unknown command '{other}'\n\n{HELP}");
             1
         }
     };

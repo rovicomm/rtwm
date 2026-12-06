@@ -1,4 +1,4 @@
-//! Configuration file (`%APPDATA%\winmgr\config.toml`). Pure parsing logic.
+//! Configuration file (`%APPDATA%\rtwm\config.toml`). Pure parsing logic.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -186,7 +186,7 @@ pub struct Pinned {
     pub route: String,
     /// Switch the primary monitor to the layer the window was routed to.
     pub follow: bool,
-    /// When winmgr starts, also send already-open windows of pinned apps to
+    /// When rtwm starts, also send already-open windows of pinned apps to
     /// their layer.
     pub route_existing: bool,
     /// exe file name -> layer digit (1..9, 0).
@@ -557,12 +557,33 @@ fn parse_rule_action(s: &str) -> Option<RuleAction> {
     }
 }
 
-/// `%APPDATA%\winmgr\config.toml`
+/// `%APPDATA%\rtwm\config.toml`
 pub fn default_path() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    base.join("rtwm").join("config.toml")
+}
+
+/// Where the configuration lived while the project was called winmgr.
+pub fn legacy_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     base.join("winmgr").join("config.toml")
+}
+
+/// Carry a configuration over from the old location: copy `legacy` to `path`
+/// if `path` does not exist yet. The old file is left in place.
+pub fn migrate_legacy(legacy: &Path, path: &Path) -> std::io::Result<bool> {
+    if path.exists() || !legacy.is_file() {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::copy(legacy, path)?;
+    Ok(true)
 }
 
 /// Write the commented default config if no file exists yet.
@@ -582,6 +603,27 @@ mod tests {
     use super::*;
     use crate::geometry::Side;
     use crate::keys::{MOD_ALT, MOD_SHIFT};
+
+    #[test]
+    fn legacy_config_is_copied_only_when_there_is_no_new_one() {
+        let dir = std::env::temp_dir().join(format!("rtwm-test-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let legacy = dir.join("winmgr").join("config.toml");
+        let new = dir.join("rtwm").join("config.toml");
+        // Nothing to carry over.
+        assert!(!migrate_legacy(&legacy, &new).unwrap());
+        assert!(!new.exists());
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "old").unwrap();
+        assert!(migrate_legacy(&legacy, &new).unwrap());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "old");
+        assert!(legacy.exists(), "the old file stays");
+        // An existing new file is never overwritten.
+        std::fs::write(&new, "mine").unwrap();
+        assert!(!migrate_legacy(&legacy, &new).unwrap());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn empty_config_is_all_defaults_and_valid() {

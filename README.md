@@ -1,8 +1,8 @@
-# winmgr
+# rtwm
 
-A small tiling window manager for Windows 11, in the spirit of GlazeWM + Zebar.
+The Rovicomm Tiling Window Manager: a small tiling window manager for Windows 11, in the spirit of GlazeWM + Zebar.
 
-- **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by winmgr.
+- **Layers**: ten per monitor (keys 1..9, 0), like virtual desktops but managed by rtwm.
 - **Stash**: park a window with `alt+shift+s` and recall it on top of anything with `alt+s`.
 - **Tiling**: a new window takes half of the focused window's space.
 - **Top bar**: a small translucent pill at the top centre of every monitor showing that monitor's layers and the date and time, drawn over your windows.
@@ -13,14 +13,14 @@ A small tiling window manager for Windows 11, in the spirit of GlazeWM + Zebar.
 ## Running
 
 ```
-winmgr                      start (also: winmgr run)
-winmgr install-autostart    start at sign-in
-winmgr help                 all commands
+rtwm                      start (also: rtwm run)
+rtwm install-autostart    start at sign-in
+rtwm help                 all commands
 ```
 
 Exit with `alt+shift+e` or the tray icon. Exiting puts every window back where it was.
 
-With `hide_method = "offscreen"`, if winmgr is ever killed while windows are hidden on other layers, run `winmgr rescue` to bring them back on screen.
+With `hide_method = "offscreen"`, if rtwm is ever killed while windows are hidden on other layers, run `rtwm rescue` to bring them back on screen.
 
 ## Keys
 
@@ -52,7 +52,7 @@ With one monitor the Ctrl forms act on that monitor too, and with more than two 
 
 With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there (it lands on the monitor the pointer is on when you let go; a floating window keeps the spot you dropped it at), drag a window edge to resize the split. Click a layer number in a monitor's bar to switch that monitor to it.
 
-`Win+number` is never captured. Windows keeps handling it; winmgr only watches it to know which layer the app belongs on.
+`Win+number` is never captured. Windows keeps handling it; rtwm only watches it to know which layer the app belongs on.
 
 ## Stash
 
@@ -73,9 +73,9 @@ The stash is a place to park a window for quick recall. It is not a layer you sw
 - dialog and installer windows, and installer processes (`msiexec`, `*setup*`, `*install*`)
 - windows that cannot be resized or maximized, always-on-top windows, captionless popups
 - windows that open smaller than 500 x 350
-- windows Windows will not let winmgr move (apps running as administrator)
+- windows Windows will not let rtwm move (apps running as administrator)
 
-**New windows are left alone for a moment** (400 ms by default) so the app can place itself, then they are tiled. If an app moves itself after that, winmgr puts it back once. If it insists, it becomes floating.
+**New windows are left alone for a moment** (400 ms by default) so the app can place itself, then they are tiled. If an app moves itself after that, rtwm puts it back once. If it insists, it becomes floating.
 
 Maximized and fullscreen windows are left alone and return to their tile when restored.
 
@@ -89,14 +89,28 @@ The app at taskbar position N belongs on layer N of the primary monitor (positio
 - **Win+N** on a running app: it is focused, and its layer is shown. The window is not moved.
 - **Clicking a pinned icon** works the same way, using the taskbar order read at startup and every 30 seconds.
 - Only an app's **first** window is routed, so a second browser window opens where you are. Set `route = "all_windows"` to route every window.
-- When winmgr **starts**, already-open windows of pinned apps are sent to their layers (`route_existing`).
+- When rtwm **starts**, already-open windows of pinned apps are sent to their layers (`route_existing`).
 - Apps that are only running, not pinned, are not routed.
 
-`winmgr dump-taskbar` shows the mapping winmgr sees. Apps are matched by their taskbar app id, so two profiles of the same browser pinned separately go to separate layers.
+`rtwm dump-taskbar` shows the mapping rtwm sees. Apps are matched by their taskbar app id, so two profiles of the same browser pinned separately go to separate layers.
+
+## Signature
+
+Released exes are signed with a self-signed certificate, `CN=Rovicomm` ([assets/rtwm-signing.cer](assets/rtwm-signing.cer), SHA-1 thumbprint `52911BC20CF2008875A8720E2202B080A017485C`). Windows does not know this certificate, so SmartScreen still warns and the exe shows as from an unknown publisher until you trust it. To trust it for your account, in PowerShell:
+
+```powershell
+Import-Certificate -FilePath rtwm-signing.cer -CertStoreLocation Cert:\CurrentUser\Root
+Import-Certificate -FilePath rtwm-signing.cer -CertStoreLocation Cert:\CurrentUser\TrustedPublisher
+(Get-AuthenticodeSignature rtwm.exe).Status   # Valid
+```
+
+Only do this if the thumbprint matches: it makes Windows accept anything signed with that key.
 
 ## Configuration
 
-`%APPDATA%\winmgr\config.toml` is created on first run, with every option commented. `winmgr config-path` prints the location, and the tray menu opens it.
+`%APPDATA%\rtwm\config.toml` is created on first run, with every option commented. `rtwm config-path` prints the location, and the tray menu opens it. The tray menu also has an About entry with the version and a link to the repository.
+
+rtwm used to be called winmgr. On its first start it copies `%APPDATA%\winmgr\config.toml` if there is no rtwm configuration yet. If winmgr was set to start at sign-in, run `rtwm install-autostart` once: it replaces the old entry.
 
 A file with an error is rejected with a message, and the previous settings stay in effect.
 
@@ -143,24 +157,24 @@ enabled = true            # Claude usage meter in the bar (off by default)
 
 ## Claude usage meter
 
-With `[usage] enabled = true` the bar shows, after the clock, how much of the Claude 5-hour and 7-day limits is used, each with a small gauge. A figure at or above `warn_percent` (80) turns orange. `winmgr usage fetch` prints the same figures with the time until each resets, and `winmgr usage auth` says whether a usable token was found.
+With `[usage] enabled = true` the bar shows, after the clock, how much of the Claude 5-hour and 7-day limits is used, each with a small gauge. A figure at or above `warn_percent` (80) turns orange. `rtwm usage fetch` prints the same figures with the time until each resets, and `rtwm usage auth` says whether a usable token was found.
 
-It is off by default because of how it gets the figures: it reads the sign-in token Claude Code keeps in `%USERPROFILE%\.claude\.credentials.json` and sends it to `api.anthropic.com`, every `poll_interval_ms` (two minutes; at least 30 seconds). winmgr never writes or renews the token: when it has expired the bar shows `usage ?` until `claude` has been run again. The reason for a failure is in the log.
+It is off by default because of how it gets the figures: it reads the sign-in token Claude Code keeps in `%USERPROFILE%\.claude\.credentials.json` and sends it to `api.anthropic.com`, every `poll_interval_ms` (two minutes; at least 30 seconds). rtwm never writes or renews the token: when it has expired the bar shows `usage ?` until `claude` has been run again. The reason for a failure is in the log.
 
 ## Diagnostics
 
-- `winmgr dump` lists every window with its verdict (tile / float / ignore) and the reason.
-- `winmgr dump-taskbar` lists taskbar positions and the layer each maps to.
-- `winmgr send <command>` runs a command in the running instance, for example `winmgr send focus_workspace 3`.
-- `winmgr usage fetch` and `winmgr usage auth` test the usage meter without the bar.
-- The log is at `%LOCALAPPDATA%\winmgr\winmgr.log`.
+- `rtwm dump` lists every window with its verdict (tile / float / ignore) and the reason.
+- `rtwm dump-taskbar` lists taskbar positions and the layer each maps to.
+- `rtwm send <command>` runs a command in the running instance, for example `rtwm send focus_workspace 3`.
+- `rtwm usage fetch` and `rtwm usage auth` test the usage meter without the bar.
+- The log is at `%LOCALAPPDATA%\rtwm\rtwm.log`.
 
 ## Known limits
 
 - Windows of apps running as administrator cannot be moved; they float.
 - Windows on hidden layers are sent behind the layer that is showing and keep their place. They show through the gaps between tiles, and in full on a layer with nothing in front of them. They stay in the taskbar and Alt-Tab; activating one, or clicking a part that shows, brings its layer up. Set `hide_method = "offscreen"` to move them just past the screen edge instead, or `"hide"` to hide them outright.
 - Windows' own Snap (Win+arrows, snap layouts) fights with tiling. Turning Snap off in Settings is recommended.
-- Pinned routing reads the taskbar through UI Automation. If a Windows update changes the taskbar's structure, clicking pins stops routing until winmgr is updated; Win+N keeps working because it does not depend on that.
+- Pinned routing reads the taskbar through UI Automation. If a Windows update changes the taskbar's structure, clicking pins stops routing until rtwm is updated; Win+N keeps working because it does not depend on that.
 
 ## Building
 

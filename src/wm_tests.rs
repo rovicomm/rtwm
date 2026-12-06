@@ -40,9 +40,9 @@ struct Fake {
     launched: Vec<String>,
     /// Where the pointer is, when a test cares.
     cursor: Option<(i32, i32)>,
-    /// How often winmgr asked for the hidden windows to be put out of sight again.
+    /// How often rtwm asked for the hidden windows to be put out of sight again.
     reseated: u32,
-    /// Windows brought back into view, in the order winmgr asked for them.
+    /// Windows brought back into view, in the order rtwm asked for them.
     shown: Vec<WinId>,
 }
 
@@ -235,7 +235,7 @@ fn setup() -> (Wm, Fake) {
 }
 
 /// Open a window the way the OS would: it appears, takes focus, and after the
-/// settle delay winmgr picks it up.
+/// settle delay rtwm picks it up.
 fn open(wm: &mut Wm, sys: &mut Fake, id: WinId, info: WindowInfo) {
     sys.add(id, info);
     sys.fg = id;
@@ -344,7 +344,7 @@ fn save_prompt_floats_and_never_gets_a_tile() {
         prompt_at,
         "the prompt keeps its size and position"
     );
-    assert_eq!(sys.wins[&3].set_rect_calls, 0, "winmgr never moves a float");
+    assert_eq!(sys.wins[&3].set_rect_calls, 0, "rtwm never moves a float");
     assert_eq!(
         (sys.frame(1), sys.frame(2)),
         before,
@@ -1194,7 +1194,7 @@ fn a_window_placed_by_hand_while_its_monitor_was_away_stays_put() {
 fn retile_starts_from_the_monitors_as_they_are() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
-    // The resolution changed and winmgr was never told.
+    // The resolution changed and rtwm was never told.
     sys.mons[0].rect = Rect::new(0, 0, 1600, 900);
     sys.mons[0].work = Rect::new(0, 0, 1600, 852);
     let before = sys.reseated;
@@ -1322,7 +1322,7 @@ fn only_exe_filter_limits_what_is_managed() {
 fn window_the_system_will_not_move_floats_instead_of_holding_a_tile() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
-    // An elevated app such as Task Manager: winmgr is not allowed to move it.
+    // An elevated app such as Task Manager: rtwm is not allowed to move it.
     let at = Rect::new(300, 0, 1150, 860);
     sys.add(2, main_window(r"C:\Windows\System32\Taskmgr.exe", at));
     sys.wins.get_mut(&2).unwrap().immovable = true;
@@ -1414,7 +1414,7 @@ fn startup_follows_the_focused_window_to_its_layer() {
     let mut sys = Fake::two_monitors();
     sys.add(1, main_window(NOTEPAD, ON_PRIMARY));
     sys.add(2, main_window(EDGE, ON_PRIMARY));
-    sys.fg = 2; // the user is looking at Edge when winmgr starts
+    sys.fg = 2; // the user is looking at Edge when rtwm starts
     let mut wm = Wm::new(Config::default(), &mut sys);
     wm.router.set_pins(&[
         Pin::default(),
@@ -1550,7 +1550,7 @@ fn centred_float_hides_with_its_layer_and_is_released_on_exit() {
 }
 
 #[test]
-fn natural_floats_are_not_raised_or_moved_by_winmgr() {
+fn natural_floats_are_not_raised_or_moved_by_rtwm() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
     open(
@@ -1611,7 +1611,7 @@ fn fullscreen_fills_the_monitor_and_returns_to_the_same_tile() {
     assert_eq!(sys.frame(1), tiled.0, "the other window keeps its tile");
     assert!(wm.windows[&2].fullscreen);
 
-    // Nothing winmgr does in the meantime pulls it back into its tile.
+    // Nothing rtwm does in the meantime pulls it back into its tile.
     wm.handle_event(&mut sys, Event::LocationChanged(2));
     wm.handle_command(&mut sys, Command::Balance);
     sys.now += 2000;
@@ -1995,7 +1995,7 @@ fn terminal_float_lands_on_the_focused_monitor() {
     let (mut wm, mut sys) = setup();
     wm.handle_command(&mut sys, Command::FocusMonitor(-1));
     wm.handle_command(&mut sys, Command::OpenTerminal);
-    // Windows opens it on the primary; winmgr brings it to where the user is.
+    // Windows opens it on the primary; rtwm brings it to where the user is.
     open(&mut wm, &mut sys, 1, main_window(TERMINAL, ON_PRIMARY));
     assert_eq!(wm.windows[&1].monitor, 1);
     assert_eq!(sys.frame(1), Rect::new(-1536, 103, 1152, 826));
@@ -2055,7 +2055,7 @@ fn terminal_from_the_key_gets_focus_even_if_windows_did_not_give_it() {
     wm.handle_event(&mut sys, Event::Shown(2));
     sys.now += 400;
     wm.handle_event(&mut sys, Event::Tick);
-    assert_eq!(sys.fg, 2, "winmgr focuses it");
+    assert_eq!(sys.fg, 2, "rtwm focuses it");
     assert_eq!(wm.focused, Some(2));
     // So alt+t acts on the terminal, not on the window that was focused before.
     wm.handle_command(&mut sys, Command::ToggleFloating);

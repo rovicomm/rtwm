@@ -1,7 +1,7 @@
 name: Release
 
-# A pull request into `release` builds and tests winmgr.exe and attaches it to
-# the run. Merging it publishes that exe as a GitHub release tagged v<version>,
+# A pull request into `release` builds, tests and signs rtwm.exe and attaches
+# it to the run. Merging it publishes that exe as a GitHub release tagged v<version>,
 # where <version> comes from Cargo.toml.
 on:
   pull_request:
@@ -55,10 +55,45 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # Self-signed: Windows shows "Rovicomm" as the publisher only where
+      # assets/rtwm-signing.cer has been trusted (see the README). Pull
+      # requests from forks get no secrets, so their exe stays unsigned; a
+      # build that will be published must be signed.
+      - name: Sign rtwm.exe
+        shell: pwsh
+        env:
+          SIGNING_CERT_PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:SIGNING_CERT_PFX_BASE64) {
+            if ($env:GITHUB_EVENT_NAME -eq 'push') { throw 'The signing certificate secret is missing.' }
+            Write-Host '::warning::No signing certificate available; rtwm.exe is not signed.'
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_PFX_BASE64))
+          $password = ConvertTo-SecureString $env:SIGNING_CERT_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $pfx
+          $committed = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path assets/rtwm-signing.cer).Path)
+          if ($cert.Thumbprint -ne $committed.Thumbprint) {
+            throw 'The certificate in the secret is not assets/rtwm-signing.cer. Update one of them.'
+          }
+          $sig = Set-AuthenticodeSignature -FilePath target/release/rtwm.exe -Certificate $cert `
+            -HashAlgorithm SHA256 -TimestampServer 'http://timestamp.digicert.com'
+          # The status is UnknownError here because the runner does not trust
+          # the certificate, so check what was actually written.
+          $check = Get-AuthenticodeSignature target/release/rtwm.exe
+          if ($check.SignerCertificate.Thumbprint -ne $cert.Thumbprint) { throw "Signing failed: $($sig.StatusMessage)" }
+          if (-not $check.TimeStamperCertificate) { throw 'The signature has no timestamp.' }
+          if ($check.Status -eq 'HashMismatch') { throw 'The signature does not match the file.' }
+          Write-Host "Signed by $($cert.Subject), thumbprint $($cert.Thumbprint)"
+
       - uses: actions/upload-artifact@v7
         with:
-          name: winmgr-v${{ steps.version.outputs.version }}
-          path: target/release/winmgr.exe
+          name: rtwm-v${{ steps.version.outputs.version }}
+          path: target/release/rtwm.exe
           if-no-files-found: error
 
   publish:
@@ -70,16 +105,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: winmgr-v${{ needs.build.outputs.version }}
+          name: rtwm-v${{ needs.build.outputs.version }}
 
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.build.outputs.version }}
         run: |
-          sha256sum winmgr.exe > winmgr.exe.sha256
-          gh release create "$TAG" winmgr.exe winmgr.exe.sha256 \
+          sha256sum rtwm.exe > rtwm.exe.sha256
+          gh release create "$TAG" rtwm.exe rtwm.exe.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "winmgr $TAG" \
+            --title "rtwm $TAG" \
             --generate-notes

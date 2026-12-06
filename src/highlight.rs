@@ -22,7 +22,7 @@ use crate::geometry::Rect;
 use crate::platform;
 use crate::tree::WinId;
 
-const CLASS: PCWSTR = w!("winmgr_highlight");
+const CLASS: PCWSTR = w!("rtwm_highlight");
 const WS_EX_TOPMOST_BIT: u32 = 0x0000_0008;
 /// Corner radius of Windows 11 windows at 100% scaling.
 const CORNER_RADIUS: f32 = 8.0;
@@ -57,7 +57,7 @@ impl Highlight {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 CLASS,
-                w!("winmgr highlight"),
+                w!("rtwm highlight"),
                 WS_POPUP,
                 0,
                 0,

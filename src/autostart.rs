@@ -1,4 +1,4 @@
-//! Start winmgr at sign-in through the per-user Run key.
+//! Start rtwm at sign-in through the per-user Run key.
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
@@ -7,7 +7,10 @@ use windows::Win32::System::Registry::{
 };
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const VALUE: PCWSTR = w!("winmgr");
+const VALUE: PCWSTR = w!("rtwm");
+/// The value used while the project was called winmgr. Removed on install and
+/// uninstall so the old exe is not started next to the new one.
+const LEGACY_VALUE: PCWSTR = w!("winmgr");
 
 fn open() -> Result<HKEY, String> {
     let mut key = HKEY::default();
@@ -32,6 +35,9 @@ pub fn install() -> Result<String, String> {
             .map_err(|e| e.to_string())
     };
     unsafe {
+        if result.is_ok() {
+            let _ = RegDeleteValueW(key, LEGACY_VALUE);
+        }
         let _ = RegCloseKey(key);
     }
     result.map(|_| command)
@@ -41,6 +47,7 @@ pub fn uninstall() -> Result<(), String> {
     let key = open()?;
     let result = unsafe { RegDeleteValueW(key, VALUE) };
     unsafe {
+        let _ = RegDeleteValueW(key, LEGACY_VALUE);
         let _ = RegCloseKey(key);
     }
     // Not being registered is fine.

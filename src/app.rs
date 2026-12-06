@@ -1,7 +1,7 @@
 //! The running application: message loop, system hooks and timers.
 //!
 //! Everything runs on one thread. Hook callbacks can fire re-entrantly (while
-//! winmgr is in the middle of moving a window), so they never touch the
+//! rtwm is in the middle of moving a window), so they never touch the
 //! window-manager state. They only append to a queue and post a wake-up
 //! message; the queue is drained from the message loop.
 
@@ -52,7 +52,7 @@ use crate::usage::{self, Meter, UsageData, UsageError};
 use crate::wm::{Event, Outcome, Wm};
 
 const WM_WAKE: u32 = WM_APP + 1;
-/// Marks a WM_COPYDATA payload as a winmgr command string.
+/// Marks a WM_COPYDATA payload as a rtwm command string.
 const COPYDATA_COMMAND: usize = 0x574D_4752;
 const TIMER_TICK: usize = 1;
 const TIMER_DISPLAY: usize = 2;
@@ -79,7 +79,7 @@ const OBJID_WINDOW: i32 = 0;
 const LLKHF_INJECTED: u32 = 0x10;
 const WS_CHILD: u32 = 0x4000_0000;
 /// An unassigned virtual key, sent to stop a lone Alt or Win release from
-/// opening a menu after winmgr swallowed the other key of the chord.
+/// opening a menu after rtwm swallowed the other key of the chord.
 const VK_MASK: u16 = 0xE8;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -118,7 +118,7 @@ thread_local! {
     static KEYS: RefCell<KeyTable> = RefCell::new(KeyTable::default());
 }
 
-/// Test aid (WINMGR_ACCEPT_INJECTED=1): react to synthetic key presses too.
+/// Test aid (RTWM_ACCEPT_INJECTED=1): react to synthetic key presses too.
 static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
 
 /// Answer of the usage worker thread, waiting for the main thread.
@@ -371,14 +371,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
-        // These are sent, so they can arrive while winmgr is busy. Only arm a
+        // These are sent, so they can arrive while rtwm is busy. Only arm a
         // timer here; the real work happens from the message loop.
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             SetTimer(Some(hwnd), TIMER_DISPLAY, DISPLAY_DEBOUNCE_MS, None);
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_COPYDATA => {
-            // `winmgr send <command>` from another process. This is a sent
+            // `rtwm send <command>` from another process. This is a sent
             // message, so only queue the command here.
             let Some(cds) = (lp.0 as *const COPYDATASTRUCT).as_ref() else {
                 return LRESULT(0);
@@ -409,6 +409,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         }
                     }
                     Some(tray::Choice::OpenLog) => tray::open_file(&crate::logging::path()),
+                    Some(tray::Choice::OpenRepository) => tray::open_repository(),
                     None => {}
                 }
             }
@@ -558,7 +559,7 @@ impl App {
         self.wm.changed = false;
     }
 
-    /// Outline the focused window, if it is one winmgr manages and it is
+    /// Outline the focused window, if it is one rtwm manages and it is
     /// actually in front and not maximized or fullscreen.
     fn refresh_highlight(&mut self) {
         let Some(hl) = self.highlight.as_mut() else {
@@ -773,7 +774,7 @@ fn message_box(text: &str) {
         MessageBoxW(
             None,
             PCWSTR(wide.as_ptr()),
-            w!("winmgr"),
+            w!("rtwm"),
             MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
         );
     }
@@ -830,17 +831,28 @@ pub fn run(opts: Options) -> Result<(), String> {
     unsafe {
         // One instance only: two would fight over every window.
         let _mutex =
-            CreateMutexW(None, false, w!("Local\\winmgr-instance")).map_err(|e| e.to_string())?;
+            CreateMutexW(None, false, w!("Local\\rtwm-instance")).map_err(|e| e.to_string())?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            return Err("winmgr is already running".into());
+            return Err("rtwm is already running".into());
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         ACCEPT_INJECTED.store(
-            std::env::var_os("WINMGR_ACCEPT_INJECTED").is_some(),
+            std::env::var_os("RTWM_ACCEPT_INJECTED").is_some(),
             Ordering::Relaxed,
         );
 
         // Configuration.
+        // First start after the rename from winmgr: keep the user's settings.
+        if opts.config_path == config::default_path() {
+            match config::migrate_legacy(&config::legacy_path(), &opts.config_path) {
+                Ok(true) => log!(
+                    "copied the winmgr configuration to {}",
+                    opts.config_path.display()
+                ),
+                Ok(false) => {}
+                Err(e) => log!("could not copy the winmgr configuration: {e}"),
+            }
+        }
         match config::ensure_exists(&opts.config_path) {
             Ok(true) => log!(
                 "wrote default configuration to {}",
@@ -854,7 +866,7 @@ pub fn run(opts: Options) -> Result<(), String> {
             Err(e) => {
                 log!("configuration error, using defaults: {e}");
                 message_box(&format!(
-                    "The configuration has an error; winmgr is using defaults:\n\n{e}"
+                    "The configuration has an error; rtwm is using defaults:\n\n{e}"
                 ));
                 Config::default()
             }
@@ -863,7 +875,7 @@ pub fn run(opts: Options) -> Result<(), String> {
 
         // Hidden main window: receives wake-ups, timers and display changes.
         let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
-        let class = w!("winmgr_msg");
+        let class = w!("rtwm_msg");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst.into(),
@@ -874,7 +886,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             class,
-            w!("winmgr"),
+            w!("rtwm"),
             WINDOW_STYLE(0),
             0,
             0,
@@ -982,12 +994,12 @@ pub fn run(opts: Options) -> Result<(), String> {
     Ok(())
 }
 
-/// Send a command (same syntax as the key bindings) to the running winmgr.
+/// Send a command (same syntax as the key bindings) to the running rtwm.
 pub fn send_command(text: &str) -> Result<(), String> {
     parse_command(text)?;
     unsafe {
-        let hwnd = FindWindowW(w!("winmgr_msg"), PCWSTR::null())
-            .map_err(|_| "winmgr is not running".to_string())?;
+        let hwnd = FindWindowW(w!("rtwm_msg"), PCWSTR::null())
+            .map_err(|_| "rtwm is not running".to_string())?;
         let cds = COPYDATASTRUCT {
             dwData: COPYDATA_COMMAND,
             cbData: text.len() as u32,
@@ -1004,16 +1016,16 @@ pub fn send_command(text: &str) -> Result<(), String> {
             Some(&mut result),
         );
         if sent.0 == 0 {
-            return Err("winmgr did not respond".into());
+            return Err("rtwm did not respond".into());
         }
         if result == 0 {
-            return Err("winmgr rejected the command".into());
+            return Err("rtwm rejected the command".into());
         }
     }
     Ok(())
 }
 
-/// Open a plain test window (used to try winmgr out without touching real
+/// Open a plain test window (used to try rtwm out without touching real
 /// apps). `dialog` adds an owned, fixed-size prompt on top of it.
 pub fn test_window(title: &str, x: i32, y: i32, dialog: bool, activate: bool) {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -1031,7 +1043,7 @@ pub fn test_window(title: &str, x: i32, y: i32, dialog: bool, activate: bool) {
         let Ok(hinst) = GetModuleHandleW(None) else {
             return;
         };
-        let class = w!("winmgr_test");
+        let class = w!("rtwm_test");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: hinst.into(),
