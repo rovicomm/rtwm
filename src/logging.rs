@@ -1,5 +1,5 @@
 //! Minimal logging: one line per event to stderr and to
-//! `%LOCALAPPDATA%\winmgr\winmgr.log`.
+//! `%LOCALAPPDATA%\rtwm\rtwm.log`.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -13,7 +13,7 @@ pub fn path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("winmgr").join("winmgr.log")
+    base.join("rtwm").join("rtwm.log")
 }
 
 /// Open the log file, starting over once it grows past 1 MB.

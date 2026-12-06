@@ -1,4 +1,4 @@
-# winmgr configuration.
+# rtwm configuration.
 # Reload with alt+shift+r. A file with errors is rejected and the previous
 # settings stay in effect.
 
@@ -30,7 +30,7 @@ center_width = 0.6         # alt+t floats a window centred at this share of the 
 center_height = 0.8        # and this share of its height
 extra_float_classes = []   # window classes that should always float
 extra_float_exes = []      # exe names that should always float, e.g. ["calc.exe"]
-extra_ignore_classes = []  # window classes winmgr should not track at all
+extra_ignore_classes = []  # window classes rtwm should not track at all
 
 [bar]
 enabled = true
