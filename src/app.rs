@@ -647,14 +647,19 @@ fn fetch_usage() {
 
         match crate::usage::fetch::Fetcher::new() {
             Ok(fetcher) => {
-                match fetcher.fetch() {
+                // fetcher.fetch() is now synchronous with ureq
+                let result = fetcher.fetch();
+                match result {
                     Ok(usage) => {
                         // Clone usage data before storing, as it doesn't implement Copy
-                        let usage_clone = usage.clone();
                         app.usage_data = Some(usage);
                         // Update all bars with the new usage data
                         for (_, bar) in &mut app.bars {
-                            bar.update_usage(&usage_clone);
+                            // Create dummy layer states - they'll be overwritten by next refresh_bar call
+                            let dummy_states: [crate::wm::LayerState; 11] =
+                                [crate::wm::LayerState::Empty; 11];
+                            // Clone usage_data for each bar since it doesn't implement Copy
+                            bar.update_with_usage(dummy_states, &app.usage_data);
                         }
                         app.usage_last_fetched = now_ms;
                     }

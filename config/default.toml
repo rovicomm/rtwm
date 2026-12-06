@@ -52,7 +52,7 @@ empty = "#566076"
 enabled = true
 color = "#2ab4ff"
 width = 2               # line thickness
-glow = 8                # soft glow beyond the line; 0 for a plain line
+glow = 0                # soft glow beyond the line; 0 for a plain line (reduce from 8 to avoid large blue border)
 
 [terminal]
 # alt+shift+enter starts this. Its window opens as a centred float on the layer you

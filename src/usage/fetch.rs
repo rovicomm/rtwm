@@ -21,17 +21,34 @@ impl Fetcher {
 
     /// Fetch usage data from Anthropic API.
     pub fn fetch(&self) -> Result<UsageData, UsageError> {
-        // For MVP, we'll use a simple HTTP client approach.
-        // The full WinHTTP implementation can be added later.
-        // This is a placeholder that will panic until proper HTTP support is added.
+        use ureq::AgentBuilder;
 
-        // TODO: Implement proper HTTP request using reqwest or similar crate
-        // For now, return an error to indicate this needs implementation
+        let agent = AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(30))
+            .build();
 
-        Err(UsageError::Network(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "HTTP client not yet implemented. Usage meter fetch requires external HTTP support.",
-        )))
+        let response = agent
+            .get(USAGE_URL)
+            .set("Authorization", &format!("Bearer {}", self.token))
+            .set("anthropic-beta", BETA_HEADER)
+            .call()
+            .map_err(|e| {
+                UsageError::Network(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    format!("Request failed: {}", e),
+                ))
+            })?;
+
+        let status = response.status();
+        if status >= 400 {
+            let body = response.into_string().unwrap_or_default();
+            return Err(UsageError::ApiError(format!(
+                "API error {}: {}",
+                status, body
+            )));
+        }
+
+        parse_usage(&response.into_string().unwrap_or_default())
     }
 
     /// Check if burn rate exceeds threshold (for fire animation).
@@ -43,28 +60,44 @@ impl Fetcher {
 }
 
 /// Parse raw API response into UsageData.
-fn parse_usage(raw: RawUsage) -> Result<UsageData, UsageError> {
-    let five = raw.five_hour.map_or_else(
-        || FiveHour {
-            utilization: Some(0.0),
-            resets_at: None,
-        },
-        |f| f,
-    );
+fn parse_usage(raw_json: &str) -> Result<UsageData, UsageError> {
+    let value: serde_json::Value = serde_json::from_str(raw_json)
+        .map_err(|e| UsageError::ApiError(format!("Invalid JSON: {}", e)))?;
 
-    let week = raw.seven_day.map_or_else(
-        || SevenDay {
-            utilization: Some(0.0),
+    // Handle both object and array responses
+    let five_hour = if let Some(obj) = value.get("five_hour") {
+        FiveHour {
+            utilization: obj.get("utilization").and_then(|v| v.as_f64()),
+            resets_at: obj
+                .get("resets_at")
+                .and_then(|v| v.as_str().map(String::from)),
+        }
+    } else {
+        FiveHour {
+            utilization: None,
             resets_at: None,
-        },
-        |s| s,
-    );
+        }
+    };
+
+    let seven_day = if let Some(obj) = value.get("seven_day") {
+        SevenDay {
+            utilization: obj.get("utilization").and_then(|v| v.as_f64()),
+            resets_at: obj
+                .get("resets_at")
+                .and_then(|v| v.as_str().map(String::from)),
+        }
+    } else {
+        SevenDay {
+            utilization: None,
+            resets_at: None,
+        }
+    };
 
     Ok(UsageData {
-        five_pct: five.utilization.unwrap_or(0.0) as f32,
-        five_reset: parse_reset_time(five.resets_at)?,
-        week_pct: week.utilization.unwrap_or(0.0) as f32,
-        week_reset: parse_reset_time(week.resets_at)?,
+        five_pct: five_hour.utilization.unwrap_or(0.0) as f32,
+        five_reset: parse_reset_time(five_hour.resets_at.clone())?,
+        week_pct: seven_day.utilization.unwrap_or(0.0) as f32,
+        week_reset: parse_reset_time(seven_day.resets_at.clone())?,
     })
 }
 
@@ -93,24 +126,15 @@ mod tests {
             five_hour: None,
             seven_day: None,
         };
-        let usage = parse_usage(raw).unwrap();
+        let usage = parse_usage(&format!("{{}}")).unwrap();
         assert_eq!(usage.five_pct, 0.0);
         assert_eq!(usage.week_pct, 0.0);
     }
 
     #[test]
     fn parse_usage_with_values() {
-        let raw = RawUsage {
-            five_hour: Some(FiveHour {
-                utilization: Some(50.5),
-                resets_at: None,
-            }),
-            seven_day: Some(SevenDay {
-                utilization: Some(25.3),
-                resets_at: None,
-            }),
-        };
-        let usage = parse_usage(raw).unwrap();
+        let raw_json = r#"{"five_hour":{"utilization":50.5,"resets_at":"2024-01-01T12:00:00Z"},"seven_day":{"utilization":25.3,"resets_at":"2024-01-08T12:00:00Z"}}"#;
+        let usage = parse_usage(raw_json).unwrap();
         assert!((usage.five_pct - 50.5).abs() < 0.01);
         assert!((usage.week_pct - 25.3).abs() < 0.01);
     }
