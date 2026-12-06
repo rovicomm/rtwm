@@ -1,4 +1,4 @@
-//! The sign-in token Claude Code keeps on disk. Read only: winmgr never
+//! The sign-in token Claude Code keeps on disk. Read only: rtwm never
 //! writes, refreshes or removes it.
 
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ pub struct Token {
 }
 
 impl Token {
-    /// Claude Code renews the token when it runs; winmgr only notices.
+    /// Claude Code renews the token when it runs; rtwm only notices.
     pub fn check_fresh(&self, now_ms: i64) -> Result<(), UsageError> {
         match self.expires_at_ms {
             Some(at) if at <= now_ms => Err(UsageError::Auth(
@@ -75,7 +75,7 @@ mod tests {
 
     fn file_with(name: &str, content: &str) -> PathBuf {
         let path =
-            std::env::temp_dir().join(format!("winmgr-test-{}-{name}.json", std::process::id()));
+            std::env::temp_dir().join(format!("rtwm-test-{}-{name}.json", std::process::id()));
         std::fs::write(&path, content).unwrap();
         path
     }
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn no_file_or_no_token_means_not_signed_in() {
-        let missing = std::env::temp_dir().join("winmgr-test-no-such-file.json");
+        let missing = std::env::temp_dir().join("rtwm-test-no-such-file.json");
         assert!(matches!(read_token(&missing), Err(UsageError::NotSignedIn)));
         for (name, content) in [
             ("empty", "{}"),

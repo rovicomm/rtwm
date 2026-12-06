@@ -1,6 +1,6 @@
 name: Release
 
-# A pull request into `release` builds and tests winmgr.exe and attaches it to
+# A pull request into `release` builds and tests rtwm.exe and attaches it to
 # the run. Merging it publishes that exe as a GitHub release tagged v<version>,
 # where <version> comes from Cargo.toml.
 on:
@@ -57,8 +57,8 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: winmgr-v${{ steps.version.outputs.version }}
-          path: target/release/winmgr.exe
+          name: rtwm-v${{ steps.version.outputs.version }}
+          path: target/release/rtwm.exe
           if-no-files-found: error
 
   publish:
@@ -70,16 +70,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: winmgr-v${{ needs.build.outputs.version }}
+          name: rtwm-v${{ needs.build.outputs.version }}
 
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ needs.build.outputs.version }}
         run: |
-          sha256sum winmgr.exe > winmgr.exe.sha256
-          gh release create "$TAG" winmgr.exe winmgr.exe.sha256 \
+          sha256sum rtwm.exe > rtwm.exe.sha256
+          gh release create "$TAG" rtwm.exe rtwm.exe.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
-            --title "winmgr $TAG" \
+            --title "rtwm $TAG" \
             --generate-notes

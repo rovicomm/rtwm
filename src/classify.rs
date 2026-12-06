@@ -1,4 +1,4 @@
-//! Decide what winmgr does with a top-level window: tile it, leave it floating,
+//! Decide what rtwm does with a top-level window: tile it, leave it floating,
 //! or ignore it entirely. Pure logic over a plain `WindowInfo` so it is testable
 //! without Win32.
 //!
@@ -36,7 +36,7 @@ pub struct WindowInfo {
     /// Handle of the owner window, 0 if none.
     pub owner: isize,
     pub visible: bool,
-    /// Cloaked by the shell or another virtual desktop (not by winmgr).
+    /// Cloaked by the shell or another virtual desktop (not by rtwm).
     pub cloaked: bool,
     pub rect: Rect,
 }
@@ -109,9 +109,9 @@ const IGNORE_CLASSES: &[&str] = &[
     "Windows.UI.Composition.DesktopWindowContentBridge",
     "EdgeUiInputTopWndClass",
     "LockScreenBackstopFrame",
-    "winmgr_bar",
-    "winmgr_highlight",
-    "winmgr_msg",
+    "rtwm_bar",
+    "rtwm_highlight",
+    "rtwm_msg",
 ];
 
 /// Dialog and installer window classes that always float.
@@ -155,7 +155,7 @@ fn is_installer_exe(exe: &str) -> bool {
 /// Classify a window. Order matters: ignore checks first, then float
 /// heuristics, and only what survives all of them is tiled.
 pub fn classify(w: &WindowInfo, policy: &Policy) -> Verdict {
-    // --- Ignore: not something winmgr tracks at all ---
+    // --- Ignore: not something rtwm tracks at all ---
     if !w.visible {
         return Verdict::Ignore("not visible");
     }

@@ -1,4 +1,4 @@
-//! Notification-area icon with a small menu (reload, edit config, exit).
+//! Notification-area icon with a small menu (reload, edit config, about, exit).
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
@@ -10,7 +10,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, LoadIconW,
     LoadImageW, SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION, IMAGE_ICON, LR_SHARED,
-    MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
+    MF_DISABLED, MF_POPUP, MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, WM_APP,
 };
 
@@ -24,10 +24,18 @@ pub enum Choice {
     Retile,
     EditConfig,
     OpenLog,
+    OpenRepository,
     Exit,
 }
 
-/// winmgr's own icon (resource 1 in the exe, see build.rs) at the small-icon
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// rtwm's own icon (resource 1 in the exe, see build.rs) at the small-icon
 /// size, or the stock application icon if it cannot be loaded.
 fn icon() -> HICON {
     unsafe {
@@ -59,7 +67,7 @@ fn data(hwnd: HWND) -> NOTIFYICONDATAW {
         hIcon: icon(),
         ..Default::default()
     };
-    for (i, c) in "winmgr".encode_utf16().enumerate() {
+    for (i, c) in format!("rtwm {VERSION}").encode_utf16().enumerate() {
         nid.szTip[i] = c;
     }
     nid
@@ -87,6 +95,26 @@ pub fn menu(hwnd: HWND) -> Option<Choice> {
         let _ = AppendMenuW(menu, MF_STRING, 3, w!("Edit configuration"));
         let _ = AppendMenuW(menu, MF_STRING, 4, w!("Open log"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        // About: name and version to read, and the repository to open.
+        // Destroying the menu below also destroys this submenu.
+        if let Ok(about) = CreatePopupMenu() {
+            let version = wide(&format!("rtwm {VERSION}"));
+            let _ = AppendMenuW(about, MF_STRING | MF_DISABLED, 0, PCWSTR(version.as_ptr()));
+            let _ = AppendMenuW(
+                about,
+                MF_STRING | MF_DISABLED,
+                0,
+                w!("Rovicomm Tiling Window Manager"),
+            );
+            let _ = AppendMenuW(about, MF_SEPARATOR, 0, PCWSTR::null());
+            let link = wide(&format!(
+                "Open {}",
+                REPOSITORY.trim_start_matches("https://")
+            ));
+            let _ = AppendMenuW(about, MF_STRING, 6, PCWSTR(link.as_ptr()));
+            let _ = AppendMenuW(menu, MF_POPUP, about.0 as usize, w!("About"));
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
         let _ = AppendMenuW(
             menu,
             MF_STRING,
@@ -113,6 +141,7 @@ pub fn menu(hwnd: HWND) -> Option<Choice> {
             3 => Some(Choice::EditConfig),
             4 => Some(Choice::OpenLog),
             5 => Some(Choice::Exit),
+            6 => Some(Choice::OpenRepository),
             _ => None,
         }
     }
@@ -120,11 +149,16 @@ pub fn menu(hwnd: HWND) -> Option<Choice> {
 
 /// Open a file with its default program.
 pub fn open_file(path: &std::path::Path) {
-    let wide: Vec<u16> = path
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    shell_open(&path.to_string_lossy());
+}
+
+/// Open the project's repository page in the default browser.
+pub fn open_repository() {
+    shell_open(REPOSITORY);
+}
+
+fn shell_open(target: &str) {
+    let wide = wide(target);
     unsafe {
         ShellExecuteW(
             None,

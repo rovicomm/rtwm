@@ -34,7 +34,7 @@ use crate::keys::{layer_label, LAYERS, TOTAL_LAYERS};
 use crate::usage::Meter;
 use crate::wm::{LayerState, MonitorInfo};
 
-const CLASS: PCWSTR = w!("winmgr_bar");
+const CLASS: PCWSTR = w!("rtwm_bar");
 const CLOCK_TIMER: usize = 10;
 const MA_NOACTIVATE: isize = 3;
 
@@ -262,7 +262,7 @@ impl Bar {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
                 CLASS,
-                w!("winmgr bar"),
+                w!("rtwm bar"),
                 WS_POPUP,
                 0,
                 0,

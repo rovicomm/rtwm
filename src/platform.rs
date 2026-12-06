@@ -51,14 +51,14 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 const SW_MAXIMIZE_CMD: u32 = 3;
 const SW_MINIMIZE_CMDS: [u32; 3] = [2, 6, 7];
 
-/// Placement of each window when winmgr first saw it, for restore on exit.
+/// Placement of each window when rtwm first saw it, for restore on exit.
 /// Global so the panic hook can reach it.
 static PLACEMENTS: Mutex<Option<HashMap<isize, WINDOWPLACEMENT>>> = Mutex::new(None);
-/// Windows winmgr has moved at least once (only those are put back).
+/// Windows rtwm has moved at least once (only those are put back).
 static MOVED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
-/// Windows winmgr has made topmost (centred floats).
+/// Windows rtwm has made topmost (centred floats).
 static RAISED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
-/// Windows winmgr is currently hiding.
+/// Windows rtwm is currently hiding.
 static HIDDEN: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 /// Of those, the ones hidden with `SW_HIDE`, which must be shown again.
 static UNSHOWN: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
@@ -437,7 +437,7 @@ fn restore_placement(win: WinId, wp: &WINDOWPLACEMENT) {
     }
 }
 
-/// Put a window back where it was when winmgr first saw it, if winmgr moved it.
+/// Put a window back where it was when rtwm first saw it, if rtwm moved it.
 pub fn restore(win: WinId) {
     unpark(win);
     if !with(&MOVED, |m| m.remove(&win)) {
@@ -570,7 +570,7 @@ fn park_position(wr: Rect, mons: &[MonitorInfo]) -> (i32, i32) {
 }
 
 fn debug() -> bool {
-    std::env::var_os("WINMGR_DEBUG").is_some()
+    std::env::var_os("RTWM_DEBUG").is_some()
 }
 
 fn window_dpi(win: WinId) -> u32 {
@@ -740,7 +740,7 @@ pub fn set_hidden(win: WinId, on: bool) {
 /// Lift a window to the top of the stack or sink it to the bottom, without
 /// moving or activating it.
 fn restack(win: WinId, up: bool) {
-    // Sinking a topmost window makes it an ordinary one, so a window winmgr
+    // Sinking a topmost window makes it an ordinary one, so a window rtwm
     // keeps on top is put back there rather than just on top of the others.
     let after = match (up, with(&RAISED, |r| r.contains(&win))) {
         (false, _) => HWND_BOTTOM,
@@ -763,7 +763,7 @@ fn restack(win: WinId, up: bool) {
     }
 }
 
-/// Undo everything winmgr did to windows. Safe to call from a panic hook.
+/// Undo everything rtwm did to windows. Safe to call from a panic hook.
 pub fn emergency_restore() {
     let hidden: Vec<isize> = with(&HIDDEN, |h| h.drain().collect());
     for win in hidden {
@@ -794,7 +794,7 @@ pub fn emergency_restore() {
 }
 
 /// Bring back any window that sits completely outside every monitor (for
-/// example after winmgr was killed while windows were parked). Returns how
+/// example after rtwm was killed while windows were parked). Returns how
 /// many windows were moved.
 pub fn rescue_offscreen() -> usize {
     let mons = monitors();
@@ -886,7 +886,7 @@ pub fn set_topmost(win: WinId, on: bool) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
-        if std::env::var_os("WINMGR_DEBUG").is_some() {
+        if std::env::var_os("RTWM_DEBUG").is_some() {
             crate::log!(
                 "set_topmost({win:#x}, {on}) -> {r:?}, ex now {:#x}, foreground {:#x} ({})",
                 styles(win).1,
