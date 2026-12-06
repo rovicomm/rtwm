@@ -105,4 +105,15 @@ route_existing = true    # at startup, also send already-open pinned apps to the
 #   alt+shift+t           retile    (re-adopt every window)
 #   alt+shift+r           reload
 #   alt+shift+e           exit      (restores all windows)
+
+[usage]
+# Claude usage meter, shown in the bar after the clock: how much of the 5-hour
+# and 7-day limits is used. Off by default because it reads the sign-in token
+# Claude Code keeps in %USERPROFILE%\.claude\.credentials.json and sends it to
+# api.anthropic.com to ask for the figures. The token is never written or
+# refreshed; when it has expired, run `claude` once.
+enabled = false
+poll_interval_ms = 120000   # how often to ask; at least 30000
+warn_percent = 80           # at or above this the figure is drawn in orange
+
 [keybindings]

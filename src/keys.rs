@@ -172,7 +172,10 @@ pub fn parse_hotkey(s: &str) -> Result<Hotkey, String> {
                 if vk.is_some() {
                     return Err(format!("more than one non-modifier key in hotkey '{s}'"));
                 }
-                vk = Some(vk_for_name(other).ok_or_else(|| format!("unknown key '{other}' in hotkey '{s}'"))?);
+                vk = Some(
+                    vk_for_name(other)
+                        .ok_or_else(|| format!("unknown key '{other}' in hotkey '{s}'"))?,
+                );
             }
         }
     }
@@ -212,9 +215,15 @@ pub fn parse_command(s: &str) -> Result<Command, String> {
         "focus" => match arg {
             Some("next") => Command::Cycle(1),
             Some("prev") | Some("previous") => Command::Cycle(-1),
-            _ => Command::Focus(arg.and_then(parse_side).ok_or("'focus' needs left|right|up|down|next|prev")?),
+            _ => Command::Focus(
+                arg.and_then(parse_side)
+                    .ok_or("'focus' needs left|right|up|down|next|prev")?,
+            ),
         },
-        "move" => Command::Move(arg.and_then(parse_side).ok_or("'move' needs left|right|up|down")?),
+        "move" => Command::Move(
+            arg.and_then(parse_side)
+                .ok_or("'move' needs left|right|up|down")?,
+        ),
         "toggle_floating" => Command::ToggleFloating,
         "open_terminal" => Command::OpenTerminal,
         "toggle_fullscreen" => Command::ToggleFullscreen,
@@ -253,13 +262,37 @@ mod tests {
 
     #[test]
     fn parses_basic_hotkeys() {
-        assert_eq!(parse_hotkey("alt+1").unwrap(), Hotkey { mods: MOD_ALT, vk: 0x31 });
-        assert_eq!(parse_hotkey("Alt + Shift + 0").unwrap(), Hotkey { mods: MOD_ALT | MOD_SHIFT, vk: 0x30 });
-        assert_eq!(parse_hotkey("alt+v").unwrap(), Hotkey { mods: MOD_ALT, vk: 0x56 });
+        assert_eq!(
+            parse_hotkey("alt+1").unwrap(),
+            Hotkey {
+                mods: MOD_ALT,
+                vk: 0x31
+            }
+        );
+        assert_eq!(
+            parse_hotkey("Alt + Shift + 0").unwrap(),
+            Hotkey {
+                mods: MOD_ALT | MOD_SHIFT,
+                vk: 0x30
+            }
+        );
+        assert_eq!(
+            parse_hotkey("alt+v").unwrap(),
+            Hotkey {
+                mods: MOD_ALT,
+                vk: 0x56
+            }
+        );
         assert_eq!(parse_hotkey("alt+shift+space").unwrap().vk, 0x20);
         assert_eq!(parse_hotkey("alt+comma").unwrap().vk, 0xBC);
         assert_eq!(parse_hotkey("alt+.").unwrap().vk, 0xBE);
-        assert_eq!(parse_hotkey("ctrl+win+f5").unwrap(), Hotkey { mods: MOD_CTRL | MOD_WIN, vk: 0x74 });
+        assert_eq!(
+            parse_hotkey("ctrl+win+f5").unwrap(),
+            Hotkey {
+                mods: MOD_CTRL | MOD_WIN,
+                vk: 0x74
+            }
+        );
         assert_eq!(parse_hotkey("alt+left").unwrap().vk, 0x25);
     }
 
@@ -290,21 +323,63 @@ mod tests {
 
     #[test]
     fn parses_commands() {
-        assert_eq!(parse_command("focus_workspace 1").unwrap(), Command::FocusWorkspace(0));
-        assert_eq!(parse_command("move_to_workspace 0").unwrap(), Command::MoveToWorkspace(9));
-        assert_eq!(parse_command("focus left").unwrap(), Command::Focus(Side::Left));
+        assert_eq!(
+            parse_command("focus_workspace 1").unwrap(),
+            Command::FocusWorkspace(0)
+        );
+        assert_eq!(
+            parse_command("move_to_workspace 0").unwrap(),
+            Command::MoveToWorkspace(9)
+        );
+        assert_eq!(
+            parse_command("focus left").unwrap(),
+            Command::Focus(Side::Left)
+        );
         assert_eq!(parse_command("focus next").unwrap(), Command::Cycle(1));
         assert_eq!(parse_command("focus prev").unwrap(), Command::Cycle(-1));
-        assert_eq!(parse_command("move down").unwrap(), Command::Move(Side::Down));
-        assert_eq!(parse_command("toggle_direction").unwrap(), Command::ToggleDirection);
-        assert_eq!(parse_command("toggle_fullscreen").unwrap(), Command::ToggleFullscreen);
-        assert_eq!(parse_command("open_terminal").unwrap(), Command::OpenTerminal);
-        assert_eq!(parse_hotkey("alt+enter").unwrap(), Hotkey { mods: MOD_ALT, vk: 0x0D });
-        assert_eq!(parse_command("toggle_scratch").unwrap(), Command::ToggleScratch);
-        assert_eq!(parse_command("move_to_scratch").unwrap(), Command::MoveToScratch);
-        assert_eq!(parse_command("focus_monitor next").unwrap(), Command::FocusMonitor(1));
-        assert_eq!(parse_command("move_to_monitor prev").unwrap(), Command::MoveToMonitor(-1));
-        assert_eq!(parse_command("resize wider").unwrap(), Command::Resize(Direction::Horizontal, 0.05));
+        assert_eq!(
+            parse_command("move down").unwrap(),
+            Command::Move(Side::Down)
+        );
+        assert_eq!(
+            parse_command("toggle_direction").unwrap(),
+            Command::ToggleDirection
+        );
+        assert_eq!(
+            parse_command("toggle_fullscreen").unwrap(),
+            Command::ToggleFullscreen
+        );
+        assert_eq!(
+            parse_command("open_terminal").unwrap(),
+            Command::OpenTerminal
+        );
+        assert_eq!(
+            parse_hotkey("alt+enter").unwrap(),
+            Hotkey {
+                mods: MOD_ALT,
+                vk: 0x0D
+            }
+        );
+        assert_eq!(
+            parse_command("toggle_scratch").unwrap(),
+            Command::ToggleScratch
+        );
+        assert_eq!(
+            parse_command("move_to_scratch").unwrap(),
+            Command::MoveToScratch
+        );
+        assert_eq!(
+            parse_command("focus_monitor next").unwrap(),
+            Command::FocusMonitor(1)
+        );
+        assert_eq!(
+            parse_command("move_to_monitor prev").unwrap(),
+            Command::MoveToMonitor(-1)
+        );
+        assert_eq!(
+            parse_command("resize wider").unwrap(),
+            Command::Resize(Direction::Horizontal, 0.05)
+        );
         assert!(parse_command("focus_workspace 11").is_err());
         assert!(parse_command("focus sideways").is_err());
         assert!(parse_command("dance").is_err());

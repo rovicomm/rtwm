@@ -1,6 +1,6 @@
 [package]
 name = "winmgr"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 license = "MIT"
 description = "A small tiling window manager for Windows 11 with per-monitor layers and a top bar"
@@ -9,6 +9,8 @@ description = "A small tiling window manager for Windows 11 with per-monitor lay
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde_json = "1"
+ureq = "2"
 
 [dependencies.windows]
 version = "0.62"

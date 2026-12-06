@@ -133,16 +133,26 @@ action = "float"          # "ignore" | "float" | "tile"
 exe = "Spotify.exe"
 layer = 9
 
+[usage]
+enabled = true            # Claude usage meter in the bar (off by default)
+
 [keybindings]
 "alt+enter" = "toggle_floating"
 "alt+v" = "none"          # remove a default binding
 ```
+
+## Claude usage meter
+
+With `[usage] enabled = true` the bar shows, after the clock, how much of the Claude 5-hour and 7-day limits is used, each with a small gauge. A figure at or above `warn_percent` (80) turns orange. `winmgr usage fetch` prints the same figures with the time until each resets, and `winmgr usage auth` says whether a usable token was found.
+
+It is off by default because of how it gets the figures: it reads the sign-in token Claude Code keeps in `%USERPROFILE%\.claude\.credentials.json` and sends it to `api.anthropic.com`, every `poll_interval_ms` (two minutes; at least 30 seconds). winmgr never writes or renews the token: when it has expired the bar shows `usage ?` until `claude` has been run again. The reason for a failure is in the log.
 
 ## Diagnostics
 
 - `winmgr dump` lists every window with its verdict (tile / float / ignore) and the reason.
 - `winmgr dump-taskbar` lists taskbar positions and the layer each maps to.
 - `winmgr send <command>` runs a command in the running instance, for example `winmgr send focus_workspace 3`.
+- `winmgr usage fetch` and `winmgr usage auth` test the usage meter without the bar.
 - The log is at `%LOCALAPPDATA%\winmgr\winmgr.log`.
 
 ## Known limits

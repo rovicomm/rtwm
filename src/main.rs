@@ -20,6 +20,7 @@ mod platform;
 mod taskbar;
 mod tray;
 mod tree;
+mod usage;
 mod wm;
 #[cfg(test)]
 mod wm_tests;
@@ -39,6 +40,8 @@ USAGE
   winmgr rescue                bring back windows stranded off-screen
   winmgr install-autostart     start winmgr when you sign in
   winmgr uninstall-autostart
+  winmgr usage fetch           fetch and print current Claude usage
+  winmgr usage auth            show authentication status
   winmgr config-path           print the configuration file location
   winmgr help
 
@@ -64,9 +67,12 @@ alt+shift+r reload, alt+shift+e exit.
 fn attach_console() {
     use windows::core::w;
     use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
-    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     use windows::Win32::System::Console::{
-        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+        STD_OUTPUT_HANDLE,
     };
     unsafe {
         if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
@@ -74,7 +80,10 @@ fn attach_console() {
         }
         for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             let current = GetStdHandle(which);
-            if current.as_ref().is_ok_and(|h| !h.is_invalid() && !h.0.is_null()) {
+            if current
+                .as_ref()
+                .is_ok_and(|h| !h.is_invalid() && !h.0.is_null())
+            {
                 continue;
             }
             if let Ok(con) = CreateFileW(
@@ -121,7 +130,9 @@ fn dump(all: bool) {
     println!("\nWINDOWS (topmost first)");
     let policy = Policy::default();
     for win in platform::top_level_windows() {
-        let Some(info) = platform::info(win) else { continue };
+        let Some(info) = platform::info(win) else {
+            continue;
+        };
         let verdict = classify(&info, &policy);
         if verdict.is_ignore() && !all {
             continue;
@@ -195,19 +206,29 @@ fn dump_taskbar(tree: bool) {
 }
 
 fn option_value(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .cloned()
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);
-    let command = args.first().filter(|a| !a.starts_with("--")).map(String::as_str).unwrap_or("run");
+    // Options of `run` may come first; anything else must be a command.
+    let command = match args.first().map(String::as_str) {
+        None | Some("--config" | "--no-bar" | "--only") => "run",
+        Some("--help") => "help",
+        Some(other) => other,
+    };
     attach_console();
 
     let code = match command {
         "run" => {
             let opts = app::Options {
-                config_path: option_value(&args, "--config").map(PathBuf::from).unwrap_or_else(config::default_path),
+                config_path: option_value(&args, "--config")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(config::default_path),
                 only_exe: option_value(&args, "--only"),
                 no_bar: has("--no-bar"),
             };
@@ -267,9 +288,73 @@ fn main() {
         "test-window" => {
             let title = args.get(1).cloned().unwrap_or_else(|| "winmgr test".into());
             let num = |i: usize, d: i32| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
-            app::test_window(&title, num(2, 200), num(3, 200), has("--dialog"), has("--activate"));
+            app::test_window(
+                &title,
+                num(2, 200),
+                num(3, 200),
+                has("--dialog"),
+                has("--activate"),
+            );
             0
         }
+        "usage" => match args.get(1).map(String::as_str) {
+            Some("fetch") => match usage::fetch_now() {
+                Ok(u) => {
+                    let now = chrono::Utc::now();
+                    println!(
+                        "5h session {:>5.1}%  resets in {}",
+                        u.five_pct,
+                        usage::format_reset(u.five_reset, now)
+                    );
+                    println!(
+                        "7d weekly  {:>5.1}%  resets in {}",
+                        u.week_pct,
+                        usage::format_reset(u.week_reset, now)
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("winmgr: {e}");
+                    1
+                }
+            },
+            Some("auth") => {
+                let path = usage::auth::credentials_path();
+                println!("credentials: {}", path.display());
+                match usage::auth::read_token(&path) {
+                    Ok(token) => {
+                        let now = chrono::Utc::now();
+                        let expiry = token
+                            .expires_at_ms
+                            .and_then(chrono::DateTime::from_timestamp_millis);
+                        match expiry {
+                            Some(at) if at <= now => {
+                                println!("      token: expired; run `claude` once to renew it")
+                            }
+                            Some(at) => println!(
+                                "      token: valid for {}",
+                                usage::format_reset(Some(at), now)
+                            ),
+                            None => println!("      token: found"),
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        println!("      token: {e}");
+                        1
+                    }
+                }
+            }
+            _ => {
+                eprintln!(
+                    "usage: winmgr usage fetch | auth
+
+                     The meter in the bar is switched on with
+                     [usage] enabled = true in the configuration file."
+                );
+                1
+            }
+        },
         "config-path" => {
             println!("{}", config::default_path().display());
             0

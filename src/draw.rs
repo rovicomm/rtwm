@@ -34,7 +34,11 @@ impl Canvas {
     /// A fully transparent canvas.
     pub fn new(w: i32, h: i32) -> Self {
         let (w, h) = (w.max(1), h.max(1));
-        Self { w, h, px: vec![0; (w * h) as usize] }
+        Self {
+            w,
+            h,
+            px: vec![0; (w * h) as usize],
+        }
     }
 
     #[cfg(test)]
@@ -59,14 +63,29 @@ impl Canvas {
             (*p & 0xFF) as f32 / 255.0,
         );
         let inv = 1.0 - a;
-        let (oa, or, og, ob) = (a + da * inv, color[0] * a + dr * inv, color[1] * a + dg * inv, color[2] * a + db * inv);
+        let (oa, or, og, ob) = (
+            a + da * inv,
+            color[0] * a + dr * inv,
+            color[1] * a + dg * inv,
+            color[2] * a + db * inv,
+        );
         let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
         *p = q(oa) << 24 | q(or) << 16 | q(og) << 8 | q(ob);
     }
 
     /// Visit the pixels within `band` of the edge of the box (x, y, w, h)
     /// grown by `grow`. Skipping the interior keeps large outlines cheap.
-    fn for_edge_pixels(&mut self, x: f32, y: f32, w: f32, h: f32, grow: f32, band: f32, mut f: impl FnMut(&mut Self, i32, i32)) {
+    #[allow(clippy::too_many_arguments)]
+    fn for_edge_pixels(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        grow: f32,
+        band: f32,
+        mut f: impl FnMut(&mut Self, i32, i32),
+    ) {
         let x0 = ((x - grow).floor() as i32).max(0);
         let y0 = ((y - grow).floor() as i32).max(0);
         let x1 = ((x + w + grow).ceil() as i32).min(self.w);
@@ -101,7 +120,17 @@ impl Canvas {
     }
 
     /// Draw an outline `width` pixels thick just inside the rounded rectangle.
-    pub fn stroke_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, width: f32, color: Rgba) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        width: f32,
+        color: Rgba,
+    ) {
         self.for_edge_pixels(x, y, w, h, 0.0, width + radius, |c, px, py| {
             let d = rounded_rect_distance(px as f32 + 0.5, py as f32 + 0.5, x, y, w, h, radius);
             // Covered by the outer shape but not by the shape shrunk by `width`.
@@ -112,7 +141,17 @@ impl Canvas {
 
     /// A soft glow outside the rounded rectangle, fading to nothing `spread`
     /// pixels away.
-    pub fn glow_rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, spread: f32, color: Rgba) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn glow_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        spread: f32,
+        color: Rgba,
+    ) {
         if spread <= 0.0 {
             return;
         }
@@ -154,12 +193,18 @@ mod tests {
         let mut c = Canvas::new(21, 21);
         c.fill_rounded_rect(0.5, 0.5, 20.0, 20.0, 10.0, BLUE);
         assert_eq!(c.alpha_at(10, 10), 1.0, "centre");
-        assert_eq!(c.alpha_at(0, 0), 0.0, "corner of the bounding box is outside the circle");
+        assert_eq!(
+            c.alpha_at(0, 0),
+            0.0,
+            "corner of the bounding box is outside the circle"
+        );
         // Somewhere along the rim there must be partially covered pixels.
-        let partial = (0..21).flat_map(|y| (0..21).map(move |x| (x, y))).filter(|(x, y)| {
-            let a = c.alpha_at(*x, *y);
-            a > 0.05 && a < 0.95
-        });
+        let partial = (0..21)
+            .flat_map(|y| (0..21).map(move |x| (x, y)))
+            .filter(|(x, y)| {
+                let a = c.alpha_at(*x, *y);
+                a > 0.05 && a < 0.95
+            });
         assert!(partial.count() >= 20, "the edge is anti-aliased");
     }
 
