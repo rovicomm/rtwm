@@ -3,8 +3,29 @@
 //! Uses winmgr's existing canvas system to render progress rings, text,
 //! and animations (fire effect, celebration).
 
-use crate::draw::Canvas;
+use crate::draw::{Canvas, Rgba};
 use crate::usage::UsageData;
+
+/// Render configuration for the usage meter widget.
+#[derive(Debug, Clone)]
+pub struct UsageMeterConfig {
+    /// Background color of the widget.
+    pub bg: Rgba,
+    /// Foreground/text color.
+    pub fg: Rgba,
+    /// Active/highlight color (for fire mode).
+    pub active: Rgba,
+}
+
+impl Default for UsageMeterConfig {
+    fn default() -> Self {
+        Self {
+            bg: [0.08, 0.12, 0.18, 1.0],   // Dark background
+            fg: [0.95, 0.95, 1.0, 1.0],    // Light text
+            active: [0.2, 0.69, 1.0, 1.0], // Blue accent
+        }
+    }
+}
 
 /// Render the complete usage meter widget.
 pub fn draw_usage_meter(
@@ -14,6 +35,7 @@ pub fn draw_usage_meter(
     week_pct: f32,
     week_reset: &str,
     show_fire: bool,
+    config: UsageMeterConfig,
 ) {
     let w = canvas.w as f32;
     let h = canvas.h as f32;
@@ -21,17 +43,10 @@ pub fn draw_usage_meter(
     let cy = h / 2.0;
 
     // Draw background (dark gradient effect)
-    draw_background(canvas, cx, cy);
+    draw_background(canvas, cx, cy, config.bg);
 
     // Draw title at top
-    draw_text(
-        canvas,
-        "Claude Usage",
-        cx,
-        15.0,
-        18.0,
-        [0.9, 0.9, 0.95, 1.0],
-    );
+    draw_text(canvas, "Claude Usage", cx, 15.0, 18.0, config.fg);
 
     // Draw 5-hour ring (top)
     let five_color = if show_fire {
@@ -48,6 +63,7 @@ pub fn draw_usage_meter(
         five_pct,
         five_reset,
         five_color,
+        config.active,
     );
 
     // Draw 7-day ring (bottom)
@@ -65,19 +81,20 @@ pub fn draw_usage_meter(
         week_pct,
         week_reset,
         week_color,
+        config.active,
     );
 
     // Draw separator line between rings
-    draw_separator(canvas, cx, cy);
+    draw_separator(canvas, cx, cy, config.active);
 }
 
 /// Draw the background with a subtle gradient effect.
-fn draw_background(canvas: &mut Canvas, cx: f32, cy: f32) {
+fn draw_background(canvas: &mut Canvas, cx: f32, cy: f32, bg: Rgba) {
     let w = canvas.w as f32;
     let h = canvas.h as f32;
 
     // Fill entire canvas with dark background
-    canvas.fill_rounded_rect(0.0, 0.0, w, h, 10.0, [0.08, 0.12, 0.18, 1.0]);
+    canvas.fill_rounded_rect(0.0, 0.0, w, h, 10.0, bg);
 
     // Add subtle glow effect behind rings using blend_mask
     let mut glow = Canvas::new(canvas.w, canvas.h);
@@ -104,6 +121,7 @@ fn draw_usage_ring(
     pct: f32,
     reset: &str,
     _color: [f32; 4],
+    active: Rgba,
 ) {
     // Draw percentage in center
     let pct_text = format!("{:.0}%", pct);
@@ -170,18 +188,18 @@ fn draw_text(_canvas: &mut Canvas, _text: &str, x: f32, y: f32, size: f32, _colo
 }
 
 /// Draw separator line between the two usage rings.
-fn draw_separator(canvas: &mut Canvas, cx: f32, cy: f32) {
+fn draw_separator(canvas: &mut Canvas, cx: f32, cy: f32, active: Rgba) {
     // Draw a horizontal line through the center
     for px in 0..(canvas.w as i32) {
         if (px as f32 - cx).abs() <= 1.0 {
-            canvas.blend(px, cy as i32, [0.4, 0.4, 0.5, 1.0], 1.0);
+            canvas.blend(px, cy as i32, active, 1.0);
         }
     }
 
     // Add glow effect to separator
     for py in (cy as i32 - 5)..(cy as i32 + 6) {
         let dist = ((py as f32 - cy).abs() / 5.0).powi(2);
-        canvas.blend(cx as i32, py, [0.6, 0.6, 0.7, dist], 1.0);
+        canvas.blend(cx as i32, py, active, dist);
     }
 }
 

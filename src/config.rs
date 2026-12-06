@@ -110,6 +110,30 @@ pub struct Bar {
     pub active: String,
     pub occupied: String,
     pub empty: String,
+    /// Usage meter configuration integrated into the bar.
+    #[serde(default)]
+    pub usage: BarUsage,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BarUsage {
+    /// Enable the usage meter display in the top bar.
+    pub enabled: bool,
+    /// Position of the usage meter within the bar: "left", "right", or "center".
+    pub position: String,
+    /// Width of the usage meter in pixels at 100% scaling.
+    pub size: i32,
+}
+
+impl Default for BarUsage {
+    fn default() -> Self {
+        Self {
+            enabled: true, // Enable by default in bar
+            position: "right".into(),
+            size: 160, // Width at 100% DPI
+        }
+    }
 }
 
 impl Default for Bar {
@@ -127,6 +151,7 @@ impl Default for Bar {
             active: "#2ab4ff".into(),
             occupied: "#7fc4ee".into(),
             empty: "#566076".into(),
+            usage: BarUsage::default(),
         }
     }
 }

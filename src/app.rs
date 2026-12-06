@@ -55,8 +55,10 @@ const COPYDATA_COMMAND: usize = 0x574D_4752;
 const TIMER_TICK: usize = 1;
 const TIMER_DISPLAY: usize = 2;
 const TIMER_PINS: usize = 3;
+const TIMER_USAGE: usize = 4;
 const DISPLAY_DEBOUNCE_MS: u32 = 500;
 const PINS_REFRESH_MS: u32 = 30_000;
+const USAGE_POLL_INTERVAL_MS: u64 = 120_000; // 2 minutes
 
 // WinEvent constants.
 const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
@@ -103,6 +105,10 @@ struct App {
     highlight: Option<Highlight>,
     config_path: PathBuf,
     no_bar: bool,
+    /// Usage data for display in the bar.
+    usage_data: Option<crate::usage::UsageData>,
+    /// When the usage data was last fetched (milliseconds since epoch).
+    usage_last_fetched: u64,
 }
 
 thread_local! {
@@ -352,6 +358,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 TIMER_PINS => {
                     SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
                     refresh_pins();
+                }
+                TIMER_USAGE => {
+                    let _ = KillTimer(Some(hwnd), TIMER_USAGE);
+                    fetch_usage();
                 }
                 _ => {}
             }
@@ -619,6 +629,46 @@ fn bar_tick() {
     wake();
 }
 
+/// Fetch and update usage data for display in the bar.
+fn fetch_usage() {
+    with_app(|app| {
+        let cfg = &app.wm.cfg;
+        if !cfg.usage.enabled {
+            return;
+        }
+
+        // Check if we should skip this poll (API rate limits)
+        let now_ms = platform::now_ms();
+        if now_ms - app.usage_last_fetched < USAGE_POLL_INTERVAL_MS as u64 {
+            return;
+        }
+
+        match crate::usage::fetch::Fetcher::new() {
+            Ok(fetcher) => {
+                match fetcher.fetch() {
+                    Ok(usage) => {
+                        // Clone usage data before storing, as it doesn't implement Copy
+                        let usage_clone = usage.clone();
+                        app.usage_data = Some(usage);
+                        // Update all bars with the new usage data
+                        for (_, bar) in &mut app.bars {
+                            bar.update_usage(&usage_clone);
+                        }
+                        app.usage_last_fetched = now_ms;
+                    }
+                    Err(_) => {
+                        // Fetch failed (e.g., not authenticated), skip update
+                        // The data will be refreshed on next successful poll
+                    }
+                }
+            }
+            Err(_) => {
+                // Not authenticated, no usage data available
+            }
+        }
+    });
+}
+
 fn apply_config_side_effects(cfg: &Config) {
     platform::set_hide_method(match cfg.general.hide_method.as_str() {
         "hide" => HideMethod::Hide,
@@ -821,9 +871,20 @@ pub fn run(opts: Options) -> Result<(), String> {
             highlight: None,
             config_path: opts.config_path,
             no_bar: opts.no_bar,
+            usage_data: None,
+            usage_last_fetched: 0,
         };
         app.make_bars();
         app.make_highlight();
+
+        // Start usage fetch timer if enabled
+        let cfg = &app.wm.cfg;
+        if cfg.usage.enabled {
+            unsafe {
+                SetTimer(Some(hwnd), TIMER_USAGE, USAGE_POLL_INTERVAL_MS as u32, None);
+            }
+        }
+
         APP.with(|a| *a.borrow_mut() = Some(app));
         SetTimer(Some(hwnd), TIMER_PINS, PINS_REFRESH_MS, None);
         tray::add(hwnd);
