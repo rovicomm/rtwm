@@ -96,7 +96,7 @@ The app at taskbar position N belongs on layer N of the primary monitor (positio
 
 ## Signature
 
-Released exes are signed with a self-signed certificate, `CN=Rovicomm` ([assets/rtwm-signing.cer](assets/rtwm-signing.cer), SHA-1 thumbprint `52911BC20CF2008875A8720E2202B080A017485C`). Windows does not know this certificate, so SmartScreen still warns and the exe shows as from an unknown publisher until you trust it. To trust it for your account, in PowerShell:
+Released exes are signed with a self-signed certificate, `CN=Rovicomm` ([assets/rtwm-signing.cer](assets/rtwm-signing.cer), SHA-1 thumbprint `52911BC20CF2008875A8720E2202B080A017485C`). Windows does not know this certificate, so SmartScreen still warns and the exe shows as from an unknown publisher until you trust it. Each release has `rtwm-signing.cer` next to `rtwm.exe`. To trust it for your account, download both and run in PowerShell, in that folder:
 
 ```powershell
 Import-Certificate -FilePath rtwm-signing.cer -CertStoreLocation Cert:\CurrentUser\Root
