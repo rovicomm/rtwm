@@ -56,7 +56,7 @@ Key sections:
 - `[mouse]`: resize_click (alt+shift+left click moves the focused window's nearest left/right edge to the pointer). On by default.
 - `[floating]`: settle_ms, min_tile_width/height, on_self_move (`float`/`retile`)
 - `[pinned]`: taskbar pin routing to layers
-- `[usage]`: Claude usage meter in the bar (enabled, poll_interval_ms, warn_percent, show_5h, show_7d). Off by default.
+- `[usage]`: Claude usage meter in the bar (enabled, poll_interval_ms, warn_percent, show_5h, show_7d, show_label, show_percent, show_gauge). Off by default.
 - `[[rules]]`: per-app overrides (action: `ignore`/`float`/`tile`, layer)
 
 ## Common Issues & Gotchas

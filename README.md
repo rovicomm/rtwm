@@ -160,6 +160,9 @@ layer = 9
 enabled = true            # Claude usage meter in the bar (off by default)
 show_5h = true            # which of its two figures to show
 show_7d = false
+show_label = true         # and which parts of each: the name "5h",
+show_percent = true       # the percentage "25%",
+show_gauge = false        # the small level bar
 
 [mouse]
 resize_click = false      # give alt+shift+click back to apps

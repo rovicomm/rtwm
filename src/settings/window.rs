@@ -82,6 +82,9 @@ const HL_GLOW: i32 = 123;
 const USAGE_ENABLED: i32 = 130;
 const SHOW_5H: i32 = 131;
 const SHOW_7D: i32 = 132;
+const SHOW_LABEL: i32 = 133;
+const SHOW_PERCENT: i32 = 134;
+const SHOW_GAUGE: i32 = 135;
 
 const ROWS: &[Row] = &[
     Row::Heading("Windows"),
@@ -93,7 +96,7 @@ const ROWS: &[Row] = &[
     Row::Check(BAR_ENABLED, "Show the bar"),
     Row::Check(BAR_SQUARE, "Square bar"),
     Row::Check(BAR_BOLD, "Bold text"),
-    Row::Check(OCCUPIED_DOT, "Dots under layers with windows (off: number in the dot's colour)"),
+    Row::Check(OCCUPIED_DOT, "Dots under occupied layers (off: coloured number)"),
     Row::Int(BAR_HEIGHT, "Height"),
     Row::Text(BAR_FONT, "Font"),
     Row::Number(BAR_FONT_SIZE, "Font size"),
@@ -106,6 +109,9 @@ const ROWS: &[Row] = &[
     Row::Check(USAGE_ENABLED, "Show Claude usage in the bar"),
     Row::Check(SHOW_5H, "5-hour figure"),
     Row::Check(SHOW_7D, "7-day figure"),
+    Row::Check(SHOW_LABEL, "Name of each figure (5h, 7d)"),
+    Row::Check(SHOW_PERCENT, "Percentage (25%)"),
+    Row::Check(SHOW_GAUGE, "Level bar"),
 ];
 
 struct State {
@@ -243,6 +249,9 @@ fn read(hwnd: HWND) -> Result<Values, String> {
         usage_enabled: checked(hwnd, USAGE_ENABLED),
         show_5h: checked(hwnd, SHOW_5H),
         show_7d: checked(hwnd, SHOW_7D),
+        show_label: checked(hwnd, SHOW_LABEL),
+        show_percent: checked(hwnd, SHOW_PERCENT),
+        show_gauge: checked(hwnd, SHOW_GAUGE),
     })
 }
 
@@ -281,6 +290,9 @@ fn fill(hwnd: HWND, v: &Values) {
     check(USAGE_ENABLED, v.usage_enabled);
     check(SHOW_5H, v.show_5h);
     check(SHOW_7D, v.show_7d);
+    check(SHOW_LABEL, v.show_label);
+    check(SHOW_PERCENT, v.show_percent);
+    check(SHOW_GAUGE, v.show_gauge);
 }
 
 /// Create the controls for the given scale. Tab order is creation order.
