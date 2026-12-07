@@ -32,6 +32,9 @@ pub struct Values {
     pub usage_enabled: bool,
     pub show_5h: bool,
     pub show_7d: bool,
+    pub show_label: bool,
+    pub show_percent: bool,
+    pub show_gauge: bool,
 }
 
 impl Values {
@@ -56,6 +59,9 @@ impl Values {
             usage_enabled: c.usage.enabled,
             show_5h: c.usage.show_5h,
             show_7d: c.usage.show_7d,
+            show_label: c.usage.show_label,
+            show_percent: c.usage.show_percent,
+            show_gauge: c.usage.show_gauge,
         }
     }
 
@@ -79,6 +85,9 @@ impl Values {
             ("usage", "enabled", self.usage_enabled.into()),
             ("usage", "show_5h", self.show_5h.into()),
             ("usage", "show_7d", self.show_7d.into()),
+            ("usage", "show_label", self.show_label.into()),
+            ("usage", "show_percent", self.show_percent.into()),
+            ("usage", "show_gauge", self.show_gauge.into()),
             ("mouse", "resize_click", self.resize_click.into()),
         ]
     }
@@ -179,6 +188,9 @@ mod tests {
             usage_enabled: true,
             show_5h: false,
             show_7d: true,
+            show_label: false,
+            show_percent: true,
+            show_gauge: false,
         };
         let out = apply_to_toml(DEFAULT_CONFIG, &wanted).unwrap();
         assert_eq!(Values::from_config(&Config::parse(&out).unwrap()), wanted);

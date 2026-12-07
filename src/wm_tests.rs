@@ -2115,6 +2115,32 @@ fn a_click_moves_the_focused_tiles_nearest_edge() {
 }
 
 #[test]
+fn a_click_narrows_a_lone_tile_and_centres_it() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    assert_eq!(sys.frame(1), AREA);
+    let centred = |w: i32| Rect::new(AREA.x + (AREA.w - w) / 2, AREA.y, w, AREA.h);
+    // 400 px inside the right edge: that much narrower, in the middle.
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(AREA.right() - 400));
+    assert_eq!(sys.frame(1), centred(AREA.w - 400));
+    assert!(!wm.windows[&1].floating);
+    // Outside the window: it widens until its edge is under the pointer.
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(AREA.right() - 100));
+    assert_eq!(sys.frame(1), centred(AREA.w - 200));
+    // At the screen edge it fills the area again.
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(AREA.right()));
+    assert_eq!(sys.frame(1), AREA);
+    // A second window ends the centring, and it does not come back.
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(AREA.x + 300));
+    assert_eq!(sys.frame(1), centred(AREA.w - 300));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    assert_eq!(sys.frame(1).x, AREA.x);
+    assert_eq!(sys.frame(2).right(), AREA.right());
+    close(&mut wm, &mut sys, 2, 1);
+    assert_eq!(sys.frame(1), AREA);
+}
+
+#[test]
 fn a_click_resizes_a_floating_window_on_its_own() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));

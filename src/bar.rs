@@ -206,6 +206,9 @@ pub struct Bar {
     /// Which of the usage meter's figures are drawn.
     show_5h: bool,
     show_7d: bool,
+    show_label: bool,
+    show_percent: bool,
+    show_gauge: bool,
     /// Rectangular bar, chip and gauges instead of pills.
     square: bool,
     /// Font weight, kept so the font can be rebuilt at another scale.
@@ -311,6 +314,9 @@ impl Bar {
                 warn_percent: usage.warn_percent,
                 show_5h: usage.show_5h,
                 show_7d: usage.show_7d,
+                show_label: usage.show_label,
+                show_percent: usage.show_percent,
+                show_gauge: usage.show_gauge,
                 square: cfg.square,
                 weight,
                 occupied_dot: cfg.occupied_dot,
@@ -451,7 +457,8 @@ impl Bar {
             x += sep;
             let label_x = x;
             x += lw;
-            let gauge_x = x + gauge_gap;
+            // A gauge with no text before it starts where the text would.
+            let gauge_x = if *lw > 0 { x + gauge_gap } else { x };
             if seg.level.is_some() {
                 x = gauge_x + gauge_w;
             }
@@ -530,6 +537,10 @@ impl Bar {
             let color = match state {
                 LayerState::Active => {
                     let halo = [self.active[0], self.active[1], self.active[2], 0.45];
+                    // A square box is drawn smaller: at the chip's full size
+                    // it and its halo fill the bar from top to bottom.
+                    let inset = if self.square { 2.0 * self.scale } else { 0.0 };
+                    let (xf, tf, cf) = (xf + inset, tf + inset, cf - 2.0 * inset);
                     let r = round(cf / 2.0);
                     canvas.glow_rounded_rect(xf, tf, cf, cf, r, 3.0 * self.scale, halo);
                     canvas.fill_rounded_rect(xf, tf, cf, cf, r, self.active);
@@ -579,6 +590,16 @@ impl Bar {
         CHIPS.with(|c| c.borrow_mut().insert(self.id(), chip_spans));
     }
 
+    /// A figure's text: its name and its value, whichever are switched on.
+    fn meter_label(&self, name: &str, value: &str) -> String {
+        match (self.show_label, self.show_percent) {
+            (true, true) => format!("{name} {value}"),
+            (true, false) => name.into(),
+            (false, true) => value.into(),
+            (false, false) => String::new(),
+        }
+    }
+
     /// The usage meter's parts, left to right.
     fn meter_segments(&self, meter: Meter) -> Vec<Segment> {
         match meter {
@@ -586,22 +607,22 @@ impl Bar {
                 .into_iter()
                 .filter(|(_, _, show)| *show)
                 .map(|(name, pct, _)| Segment {
-                    label: format!("{name} {pct}%"),
+                    label: self.meter_label(name, &format!("{pct}%")),
                     color: if pct >= self.warn_percent {
                         self.warn
                     } else {
                         self.fg
                     },
-                    level: Some(pct as f32 / 100.0),
+                    level: self.show_gauge.then_some(pct as f32 / 100.0),
                 })
                 .collect(),
-            Meter::Waiting => [("5h --", self.show_5h), ("7d --", self.show_7d)]
+            Meter::Waiting => [("5h", self.show_5h), ("7d", self.show_7d)]
                 .into_iter()
                 .filter(|(_, show)| *show)
-                .map(|(label, _)| Segment {
-                    label: label.into(),
+                .map(|(name, _)| Segment {
+                    label: self.meter_label(name, "--"),
                     color: self.empty,
-                    level: Some(0.0),
+                    level: self.show_gauge.then_some(0.0),
                 })
                 .collect(),
             // Dim and without gauges: switched on, but nothing to show.

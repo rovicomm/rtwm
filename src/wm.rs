@@ -123,6 +123,10 @@ pub struct Layer {
     pub last_focused: Option<WinId>,
     /// Direction forced for the next insert; `None` picks by aspect ratio.
     pub next_dir: Option<Direction>,
+    /// Width of the layer's only tiled window, centred in the tiling area
+    /// (set by the resize click). `None`: it fills the area. Dropped as soon
+    /// as the layer holds any other number of tiled windows.
+    pub solo_width: Option<i32>,
 }
 
 #[derive(Debug, Clone)]
@@ -388,7 +392,16 @@ impl Wm {
         let gap = self.cfg.general.inner_gap.max(0);
         let area = self.tiling_area(mon);
         let showing = self.monitors[mon].active == layer;
-        let layout = self.monitors[mon].layers[layer].tree.layout(area, gap);
+        let l = &mut self.monitors[mon].layers[layer];
+        let mut layout = l.tree.layout(area, gap);
+        match (layout.as_mut_slice(), l.solo_width) {
+            ([(_, rect)], Some(w)) => {
+                let w = w.min(area.w);
+                *rect = Rect::new(area.x + (area.w - w) / 2, area.y, w, area.h);
+            }
+            ([_], None) => {}
+            _ => l.solo_width = None,
+        }
         for (win, rect) in layout {
             let Some(w) = self.windows.get_mut(&win) else {
                 continue;
@@ -1977,10 +1990,22 @@ impl Wm {
         } else {
             let area = self.tiling_area(mon);
             let gap = self.cfg.general.inner_gap.max(0);
-            if self.monitors[mon].layers[layer]
-                .tree
-                .set_edge_x(win, area, gap, x)
-            {
+            let target = w.target;
+            let l = &mut self.monitors[mon].layers[layer];
+            if l.tree.set_edge_x(win, area, gap, x) {
+                self.apply(sys);
+            } else if l.tree.layout(area, gap).len() == 1 {
+                // The only tile has no neighbour to trade with: it takes the
+                // new width and stays centred. A click inside it moves the
+                // nearer edge to the pointer before centring; a click outside
+                // widens it until its edge is under the pointer.
+                let cur = target.unwrap_or(area);
+                let width = if x >= cur.x && x <= cur.right() {
+                    (x - cur.x).max(cur.right() - x)
+                } else {
+                    2 * (x - (area.x + area.w / 2)).abs()
+                };
+                l.solo_width = (width < area.w).then_some(width.max(MIN_RESIZE_WIDTH));
                 self.apply(sys);
             }
         }
