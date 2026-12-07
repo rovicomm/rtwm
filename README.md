@@ -52,7 +52,7 @@ With one monitor the Ctrl forms act on that monitor too, and with more than two 
 
 With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there (it lands on the monitor the pointer is on when you let go; a floating window keeps the spot you dropped it at), drag a window edge to resize the split. Click a layer number in a monitor's bar to switch that monitor to it.
 
-`alt+shift+left click` moves the focused window's nearest left or right edge to the pointer: click 80 pixels into a window to make it 80 wide. A tiled window trades the space with its neighbour (an edge on the screen border cannot move, so the other one does); a floating window is resized on its own. While this is on, apps never receive `alt+shift+click`, which some use themselves (column selection in VS Code, for example). Turn it off with `resize_click = false` under `[mouse]`.
+`alt+shift+left click` moves the focused window's nearest left or right edge to the pointer: click 80 pixels into a window to make it 80 wide. A tiled window trades the space with its neighbour (an edge on the screen border cannot move, so the other one does); a floating window is resized on its own. A tiled window that is alone on its layer takes the new width and stays centred; click at the screen edge to make it fill the layer again. While this is on, apps never receive `alt+shift+click`, which some use themselves (column selection in VS Code, for example). Turn it off with `resize_click = false` under `[mouse]`.
 
 `Win+number` is never captured. Windows keeps handling it; rtwm only watches it to know which layer the app belongs on.
 
@@ -160,6 +160,9 @@ layer = 9
 enabled = true            # Claude usage meter in the bar (off by default)
 show_5h = true            # which of its two figures to show
 show_7d = false
+show_label = true         # and which parts of each: the name "5h",
+show_percent = true       # the percentage "25%",
+show_gauge = false        # the small level bar
 
 [mouse]
 resize_click = false      # give alt+shift+click back to apps

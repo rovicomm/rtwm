@@ -122,6 +122,9 @@ poll_interval_ms = 120000   # how often to ask; at least 30000
 warn_percent = 80           # at or above this the figure is drawn in orange
 show_5h = true              # the 5-hour figure
 show_7d = true              # the 7-day figure
+show_label = true           # each figure's name: "5h"
+show_percent = true         # its percentage: "25%"
+show_gauge = true           # the small level bar after it
 
 [mouse]
 # alt+shift+left click moves the focused window's nearest left or right edge

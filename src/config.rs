@@ -240,6 +240,11 @@ pub struct Usage {
     pub show_5h: bool,
     /// Show the 7-day figure.
     pub show_7d: bool,
+    /// The parts of each figure: its name ("5h"), its percentage ("25%")
+    /// and the level gauge after them.
+    pub show_label: bool,
+    pub show_percent: bool,
+    pub show_gauge: bool,
 }
 
 pub const USAGE_MIN_POLL_MS: u32 = 30_000;
@@ -252,15 +257,20 @@ impl Default for Usage {
             warn_percent: 80,
             show_5h: true,
             show_7d: true,
+            show_label: true,
+            show_percent: true,
+            show_gauge: true,
         }
     }
 }
 
 impl Usage {
-    /// Whether the meter has anything to show: it is switched on and at
-    /// least one of its figures is.
+    /// Whether the meter has anything to show: it is switched on, and so
+    /// are at least one of its figures and one of their parts.
     pub fn active(&self) -> bool {
-        self.enabled && (self.show_5h || self.show_7d)
+        self.enabled
+            && (self.show_5h || self.show_7d)
+            && (self.show_label || self.show_percent || self.show_gauge)
     }
 }
 
@@ -739,6 +749,7 @@ mod tests {
         assert!(!c.general.square_corners && !c.bar.square && !c.highlight.square);
         assert!(c.bar.bold && c.bar.occupied_dot);
         assert!(c.usage.show_5h && c.usage.show_7d);
+        assert!(c.usage.show_label && c.usage.show_percent && c.usage.show_gauge);
         assert!(c.mouse.resize_click);
     }
 
@@ -779,6 +790,9 @@ mod tests {
         assert_eq!(shipped.highlight.square, builtin.highlight.square);
         assert_eq!(shipped.usage.show_5h, builtin.usage.show_5h);
         assert_eq!(shipped.usage.show_7d, builtin.usage.show_7d);
+        assert_eq!(shipped.usage.show_label, builtin.usage.show_label);
+        assert_eq!(shipped.usage.show_percent, builtin.usage.show_percent);
+        assert_eq!(shipped.usage.show_gauge, builtin.usage.show_gauge);
         assert_eq!(shipped.mouse.resize_click, builtin.mouse.resize_click);
     }
 
