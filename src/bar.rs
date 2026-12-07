@@ -537,6 +537,10 @@ impl Bar {
             let color = match state {
                 LayerState::Active => {
                     let halo = [self.active[0], self.active[1], self.active[2], 0.45];
+                    // A square box is drawn smaller: at the chip's full size
+                    // it and its halo fill the bar from top to bottom.
+                    let inset = if self.square { 2.0 * self.scale } else { 0.0 };
+                    let (xf, tf, cf) = (xf + inset, tf + inset, cf - 2.0 * inset);
                     let r = round(cf / 2.0);
                     canvas.glow_rounded_rect(xf, tf, cf, cf, r, 3.0 * self.scale, halo);
                     canvas.fill_rounded_rect(xf, tf, cf, cf, r, self.active);
