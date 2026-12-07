@@ -501,6 +501,30 @@ fn layers_are_independent_per_monitor() {
 }
 
 #[test]
+fn a_window_its_app_hides_on_a_hidden_layer_is_dropped() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::FocusWorkspace(2));
+    assert!(sys.cloaked(1) && sys.cloaked(2));
+
+    // rtwm's own hiding reports a hide too: the window is kept.
+    wm.handle_event(&mut sys, Event::Hidden(1));
+    assert!(wm.windows.contains_key(&1));
+
+    // The app hides its window for real (a copy dialog that finished).
+    sys.wins.get_mut(&2).unwrap().info.visible = false;
+    wm.handle_event(&mut sys, Event::Hidden(2));
+    assert!(!wm.windows.contains_key(&2));
+    assert!(!sys.cloaked(2), "rtwm's own hiding is undone");
+
+    // Back on its layer nothing invisible is focused or laid out.
+    wm.handle_command(&mut sys, Command::FocusWorkspace(0));
+    assert_eq!(wm.focused, Some(1));
+    assert_eq!(sys.frame(1), Rect::new(8, 8, 2032, 1088));
+}
+
+#[test]
 fn a_layer_key_can_name_its_screen_wherever_focus_is() {
     let (mut wm, mut sys) = setup();
     open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));

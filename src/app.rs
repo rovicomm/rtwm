@@ -35,6 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
 };
 
+use crate::autostart;
 use crate::bar::Bar;
 use crate::config::{self, Config};
 use crate::highlight::Highlight;
@@ -834,6 +835,23 @@ pub fn run(opts: Options) -> Result<(), String> {
             CreateMutexW(None, false, w!("Local\\rtwm-instance")).map_err(|e| e.to_string())?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Err("rtwm is already running".into());
+        }
+        // The same under the old name. Holding it also keeps a winmgr.exe
+        // that is started later (from its sign-in entry, say) from running.
+        let _legacy_mutex = CreateMutexW(None, false, w!("Local\\winmgr-instance"))
+            .map_err(|e| e.to_string())?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Err(
+                "winmgr, as rtwm was called before, is still running. Exit it, then start rtwm."
+                    .into(),
+            );
+        }
+        match autostart::migrate_legacy() {
+            Ok(Some(command)) => {
+                log!("removed winmgr's sign-in entry; rtwm starts at sign-in ({command})")
+            }
+            Ok(None) => {}
+            Err(e) => log!("could not replace the winmgr sign-in entry: {e}"),
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         ACCEPT_INJECTED.store(

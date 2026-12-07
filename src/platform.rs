@@ -285,7 +285,10 @@ pub fn info(win: WinId) -> Option<WindowInfo> {
     }
     let (style, ex_style) = styles(win);
     let owner = owner(win);
-    let hidden_by_us = with(&HIDDEN, |h| h.contains(&win));
+    // Only a window rtwm took off the screen with SW_HIDE counts as visible
+    // while it is not. A parked or sunk window is still shown, so if it is
+    // not visible the app hid it.
+    let hidden_by_us = with(&UNSHOWN, |u| u.contains(&win));
     Some(WindowInfo {
         class: class_name(win),
         exe: exe_path(win),
