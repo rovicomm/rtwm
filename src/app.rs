@@ -4,11 +4,15 @@
 //! rtwm is in the middle of moving a window), so they never touch the
 //! window-manager state. They only append to a queue and post a wake-up
 //! message; the queue is drained from the message loop.
+//!
+//! Two helpers have threads of their own and only post to the main one: the
+//! usage meter's request, and the mouse hook, which must answer every pointer
+//! movement at once and so cannot wait for the main thread.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use windows::core::{w, BOOL, PCWSTR};
@@ -19,7 +23,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -27,12 +31,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetMessageW, KillTimer, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG,
-    SMTO_ABORTIFHUNG, WH_KEYBOARD_LL, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
+    GetMessageW, KillTimer, MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage,
+    PostThreadMessageW, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SetTimer,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT,
+    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, SMTO_ABORTIFHUNG,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION,
+    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
 };
 
 use crate::autostart;
@@ -46,6 +51,7 @@ use crate::keys::{
 use crate::log;
 use crate::pinned::Pin;
 use crate::platform::{self, HideMethod, WinSys};
+use crate::settings::window as settings;
 use crate::taskbar;
 use crate::tray;
 use crate::tree::WinId;
@@ -53,6 +59,9 @@ use crate::usage::{self, Meter, UsageData, UsageError};
 use crate::wm::{Event, Outcome, Wm};
 
 const WM_WAKE: u32 = WM_APP + 1;
+/// From the mouse hook's thread: alt+shift+click at screen x (`wparam`), y.
+/// `WM_APP + 2` is the tray icon's.
+const WM_MOUSE_RESIZE: u32 = WM_APP + 3;
 /// Marks a WM_COPYDATA payload as a rtwm command string.
 const COPYDATA_COMMAND: usize = 0x574D_4752;
 const TIMER_TICK: usize = 1;
@@ -78,6 +87,7 @@ const WINEVENT_OUTOFCONTEXT: u32 = 0;
 const WINEVENT_SKIPOWNPROCESS: u32 = 2;
 const OBJID_WINDOW: i32 = 0;
 const LLKHF_INJECTED: u32 = 0x10;
+const LLMHF_INJECTED: u32 = 0x1;
 const WS_CHILD: u32 = 0x4000_0000;
 /// An unassigned virtual key, sent to stop a lone Alt or Win release from
 /// opening a menu after rtwm swallowed the other key of the chord.
@@ -126,6 +136,9 @@ static ACCEPT_INJECTED: AtomicBool = AtomicBool::new(false);
 static USAGE_RESULT: Mutex<Option<Result<UsageData, UsageError>>> = Mutex::new(None);
 /// A usage request is under way.
 static USAGE_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Id of the thread running the mouse hook, 0 while there is none.
+static MOUSE_THREAD: AtomicU32 = AtomicU32::new(0);
 
 /// The hidden main window, readable from other threads (console handler).
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -333,6 +346,77 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     }
 }
 
+thread_local! {
+    /// On the mouse hook's thread: the button press was swallowed, so its
+    /// release is too.
+    static CLICK_SWALLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Low-level mouse hook, on its own thread. Every pointer movement on the
+/// system waits for it, so it does nothing but spot alt+shift+left click and
+/// tell the main thread where it happened.
+unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let msg = wp.0 as u32;
+        if msg == WM_LBUTTONDOWN {
+            let ms = &*(lp.0 as *const MSLLHOOKSTRUCT);
+            let injected =
+                ms.flags & LLMHF_INJECTED != 0 && !ACCEPT_INJECTED.load(Ordering::Relaxed);
+            if !injected && current_mods() == MOD_ALT | MOD_SHIFT {
+                CLICK_SWALLOWED.with(|c| c.set(true));
+                let _ = PostMessageW(
+                    Some(main_hwnd()),
+                    WM_MOUSE_RESIZE,
+                    WPARAM(ms.pt.x as isize as usize),
+                    LPARAM(ms.pt.y as isize),
+                );
+                // Or releasing Alt would open the window's menu.
+                send_mask_key();
+                return LRESULT(1);
+            }
+        } else if msg == WM_LBUTTONUP && CLICK_SWALLOWED.with(|c| c.replace(false)) {
+            return LRESULT(1);
+        }
+    }
+    CallNextHookEx(None, code, wp, lp)
+}
+
+/// Install the mouse hook (`on`) or take it out again. It only exists while
+/// the click that resizes is switched on, so nobody pays for it otherwise.
+fn set_mouse_hook(on: bool) {
+    let running = MOUSE_THREAD.load(Ordering::Acquire);
+    if on == (running != 0) {
+        return;
+    }
+    if !on {
+        MOUSE_THREAD.store(0, Ordering::Release);
+        unsafe {
+            let _ = PostThreadMessageW(running, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        return;
+    }
+    // The thread reports its id once it can be posted to.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("mouse".into())
+        .spawn(move || unsafe {
+            let mut msg = MSG::default();
+            // Creates this thread's message queue.
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            let hook = GetModuleHandleW(None)
+                .ok()
+                .and_then(|h| SetWindowsHookExW(WH_MOUSE_LL, Some(mouse), Some(h.into()), 0).ok());
+            let _ = tx.send(hook.map(|_| GetCurrentThreadId()));
+            let Some(hook) = hook else { return };
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {}
+            let _ = UnhookWindowsHookEx(hook);
+        });
+    match spawned.ok().and_then(|_| rx.recv().ok().flatten()) {
+        Some(id) => MOUSE_THREAD.store(id, Ordering::Release),
+        None => log!("could not install the mouse hook; alt+shift+click does nothing"),
+    }
+}
+
 unsafe extern "system" fn console_ctrl(_kind: u32) -> BOOL {
     // Runs on another thread: ask the main thread to shut down cleanly.
     let _ = PostMessageW(Some(main_hwnd()), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -350,6 +434,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_WAKE => {
             drain();
+            LRESULT(0)
+        }
+        WM_MOUSE_RESIZE => {
+            push(Msg::Command(Command::ResizeEdgeTo(wp.0 as isize as i32)));
             LRESULT(0)
         }
         WM_TIMER => {
@@ -404,6 +492,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     Some(tray::Choice::Reload) => push(Msg::Command(Command::Reload)),
                     Some(tray::Choice::Retile) => push(Msg::Command(Command::Retile)),
                     Some(tray::Choice::Exit) => push(Msg::Command(Command::Exit)),
+                    Some(tray::Choice::Settings) => {
+                        if let Some(path) = with_app(|app| app.config_path.clone()) {
+                            if let Err(e) = settings::open(&path, settings_saved) {
+                                // Most likely a mistake in the file: show it
+                                // and open the file to be put right.
+                                message_box(&format!(
+                                    "The settings cannot be shown:\n\n{e}\n\nThe configuration file will open instead."
+                                ));
+                                tray::open_file(&path);
+                            }
+                            // rtwm hears nothing about its own windows taking
+                            // focus; this takes the outline off the last one.
+                            wake();
+                        }
+                    }
                     Some(tray::Choice::EditConfig) => {
                         if let Some(path) = with_app(|app| app.config_path.clone()) {
                             tray::open_file(&path);
@@ -589,8 +692,11 @@ impl App {
 
     fn make_highlight(&mut self) {
         self.highlight = None;
-        if self.wm.cfg.highlight.enabled {
-            self.highlight = Highlight::create(&self.wm.cfg.highlight);
+        let cfg = &self.wm.cfg;
+        if cfg.highlight.enabled {
+            // Square windows get a square outline, whatever its own setting.
+            let square = cfg.highlight.square || cfg.general.square_corners;
+            self.highlight = Highlight::create(&cfg.highlight, square);
             if self.highlight.is_none() {
                 log!("could not create the focus highlight window");
             }
@@ -603,11 +709,10 @@ impl App {
         if self.no_bar || !self.wm.cfg.bar.enabled {
             return;
         }
-        let warn_percent = self.wm.cfg.usage.warn_percent;
         for m in &self.wm.monitors {
             match Bar::create(
                 &self.wm.cfg.bar,
-                warn_percent,
+                &self.wm.cfg.usage,
                 &m.info,
                 bar_clicked,
                 bar_tick,
@@ -636,6 +741,11 @@ fn bar_clicked(bar: isize, layer: usize) {
     } else {
         push(Msg::Command(Command::FocusLayerAt(mon, layer)));
     }
+}
+
+/// The settings window wrote the configuration file: take it into use.
+fn settings_saved() {
+    push(Msg::Command(Command::Reload));
 }
 
 fn bar_tick() {
@@ -710,7 +820,10 @@ fn take_usage_result() {
 fn apply_usage_config() {
     let enabled = with_app(|app| {
         let cfg = &app.wm.cfg.usage;
-        if cfg.enabled {
+        // With both figures hidden there is nothing to ask for, and the
+        // token is left alone.
+        let enabled = cfg.active();
+        if enabled {
             app.meter.get_or_insert(Meter::Waiting);
             unsafe {
                 SetTimer(Some(main_hwnd()), TIMER_USAGE, cfg.poll_interval_ms, None);
@@ -722,7 +835,7 @@ fn apply_usage_config() {
                 let _ = KillTimer(Some(main_hwnd()), TIMER_USAGE);
             }
         }
-        cfg.enabled
+        enabled
     });
     if enabled == Some(true) {
         request_usage();
@@ -742,6 +855,7 @@ fn apply_config_side_effects(cfg: &Config) {
         k.pinned_enabled = cfg.pinned.enabled;
         k.alt_picks_screen = cfg.general.alt_picks_screen;
     });
+    set_mouse_hook(cfg.mouse.resize_click);
 }
 
 /// Read which app sits at which taskbar position.
@@ -811,6 +925,8 @@ fn shutdown() {
     if QUITTING.with(|q| q.replace(true)) {
         return;
     }
+    set_mouse_hook(false);
+    settings::close();
     let restored = with_app(|app| {
         app.bars.clear();
         app.highlight = None;
@@ -995,10 +1111,15 @@ pub fn run(opts: Options) -> Result<(), String> {
         // Message loop.
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            // The settings window, when open, handles Tab, Enter and Esc.
+            if settings::is_dialog_message(&msg) {
+                continue;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
+        set_mouse_hook(false);
         for h in event_hooks {
             let _ = UnhookWinEvent(h);
         }

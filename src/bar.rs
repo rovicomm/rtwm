@@ -203,6 +203,15 @@ pub struct Bar {
     warn: Rgba,
     /// A usage figure at or above this percentage is drawn in `warn`.
     warn_percent: u8,
+    /// Which of the usage meter's figures are drawn.
+    show_5h: bool,
+    show_7d: bool,
+    /// Rectangular bar, chip and gauges instead of pills.
+    square: bool,
+    /// Font weight, kept so the font can be rebuilt at another scale.
+    weight: i32,
+    /// Dot under occupied layers; off, their digit takes the colour instead.
+    occupied_dot: bool,
     work: Rect,
     last: Option<Painted>,
     visible: bool,
@@ -217,14 +226,14 @@ fn scale_for(dpi: u32) -> f32 {
 }
 
 /// `face` must be NUL-terminated.
-fn make_font(face: &[u16], size: f32) -> HFONT {
+fn make_font(face: &[u16], size: f32, weight: i32) -> HFONT {
     unsafe {
         CreateFontW(
             -(size.round() as i32),
             0,
             0,
             0,
-            600, // semi-bold
+            weight,
             0,
             0,
             0,
@@ -242,7 +251,7 @@ impl Bar {
     /// Create the bar of the given monitor.
     pub fn create(
         cfg: &config::Bar,
-        warn_percent: u8,
+        usage: &config::Usage,
         mon: &MonitorInfo,
         on_click: ClickFn,
         on_tick: fn(),
@@ -275,7 +284,9 @@ impl Bar {
             )
             .ok()?;
             let face: Vec<u16> = cfg.font.encode_utf16().chain(std::iter::once(0)).collect();
-            let font = make_font(&face, cfg.font_size * scale);
+            // Semi-bold is the look rtwm has always had; regular otherwise.
+            let weight = if cfg.bold { 600 } else { 400 };
+            let font = make_font(&face, cfg.font_size * scale, weight);
             ON_CLICK.with(|f| *f.borrow_mut() = Some(on_click));
             ON_TICK.with(|f| *f.borrow_mut() = Some(on_tick));
             SetTimer(Some(hwnd), CLOCK_TIMER, 1000, None);
@@ -297,7 +308,12 @@ impl Bar {
                 occupied: color(&cfg.occupied),
                 empty: color(&cfg.empty),
                 warn: WARN,
-                warn_percent,
+                warn_percent: usage.warn_percent,
+                show_5h: usage.show_5h,
+                show_7d: usage.show_7d,
+                square: cfg.square,
+                weight,
+                occupied_dot: cfg.occupied_dot,
                 work: mon.work,
                 last: None,
                 visible: false,
@@ -321,7 +337,7 @@ impl Bar {
             self.scale = scale_for(mon.dpi);
             self.height = (self.base_height as f32 * self.scale).round() as i32;
             self.y_offset = (self.base_y_offset as f32 * self.scale).round() as i32;
-            let font = make_font(&self.face, self.font_size * self.scale);
+            let font = make_font(&self.face, self.font_size * self.scale, self.weight);
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(self.font.0));
             }
@@ -497,10 +513,12 @@ impl Bar {
 
         let mut canvas = Canvas::new(w, h);
         let hf = h as f32;
-        canvas.fill_rounded_rect(0.0, 0.0, w as f32, hf, hf / 2.0, self.bg);
+        // Every shape is a pill unless the bar is set to square.
+        let round = |r: f32| if self.square { 0.0 } else { r };
+        canvas.fill_rounded_rect(0.0, 0.0, w as f32, hf, round(hf / 2.0), self.bg);
         // A hairline rim in the accent colour gives the pill a defined edge.
         let rim = [self.active[0], self.active[1], self.active[2], 0.22];
-        canvas.stroke_rounded_rect(0.0, 0.0, w as f32, hf, hf / 2.0, 1.0, rim);
+        canvas.stroke_rounded_rect(0.0, 0.0, w as f32, hf, round(hf / 2.0), 1.0, rim);
 
         let mut chip_spans = Vec::with_capacity(TOTAL_LAYERS);
         // Dark digit on the accent chip: the background colour, made opaque.
@@ -512,10 +530,13 @@ impl Bar {
             let color = match state {
                 LayerState::Active => {
                     let halo = [self.active[0], self.active[1], self.active[2], 0.45];
-                    canvas.glow_rounded_rect(xf, tf, cf, cf, cf / 2.0, 3.0 * self.scale, halo);
-                    canvas.fill_rounded_rect(xf, tf, cf, cf, cf / 2.0, self.active);
+                    let r = round(cf / 2.0);
+                    canvas.glow_rounded_rect(xf, tf, cf, cf, r, 3.0 * self.scale, halo);
+                    canvas.fill_rounded_rect(xf, tf, cf, cf, r, self.active);
                     on_active
                 }
+                // Without the dot, the digit's colour marks the layer.
+                LayerState::Occupied if !self.occupied_dot => self.occupied,
                 LayerState::Occupied => {
                     // A small dot under the digit marks layers that hold windows.
                     let dot = 3.0 * self.scale;
@@ -541,11 +562,11 @@ impl Bar {
             let (gx, gy) = (*gauge_x as f32, (h - gauge_h) as f32 / 2.0);
             let (gw, gh) = (gauge_w as f32, gauge_h as f32);
             let track = [self.empty[0], self.empty[1], self.empty[2], 0.45];
-            canvas.fill_rounded_rect(gx, gy, gw, gh, gh / 2.0, track);
+            canvas.fill_rounded_rect(gx, gy, gw, gh, round(gh / 2.0), track);
             if level > 0.0 {
                 // Never narrower than a dot, so a small figure still shows.
                 let filled = (gw * level).clamp(gh, gw);
-                canvas.fill_rounded_rect(gx, gy, filled, gh, gh / 2.0, seg.color);
+                canvas.fill_rounded_rect(gx, gy, filled, gh, round(gh / 2.0), seg.color);
             }
         }
 
@@ -561,9 +582,10 @@ impl Bar {
     /// The usage meter's parts, left to right.
     fn meter_segments(&self, meter: Meter) -> Vec<Segment> {
         match meter {
-            Meter::Values { five, week } => [("5h", five), ("7d", week)]
+            Meter::Values { five, week } => [("5h", five, self.show_5h), ("7d", week, self.show_7d)]
                 .into_iter()
-                .map(|(name, pct)| Segment {
+                .filter(|(_, _, show)| *show)
+                .map(|(name, pct, _)| Segment {
                     label: format!("{name} {pct}%"),
                     color: if pct >= self.warn_percent {
                         self.warn
@@ -573,9 +595,10 @@ impl Bar {
                     level: Some(pct as f32 / 100.0),
                 })
                 .collect(),
-            Meter::Waiting => ["5h --", "7d --"]
+            Meter::Waiting => [("5h --", self.show_5h), ("7d --", self.show_7d)]
                 .into_iter()
-                .map(|label| Segment {
+                .filter(|(_, show)| *show)
+                .map(|(label, _)| Segment {
                     label: label.into(),
                     color: self.empty,
                     level: Some(0.0),

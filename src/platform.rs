@@ -7,7 +7,8 @@ use std::sync::Mutex;
 use windows::core::{BOOL, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT, DWMWCP_DONOTROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
@@ -58,6 +59,8 @@ static PLACEMENTS: Mutex<Option<HashMap<isize, WINDOWPLACEMENT>>> = Mutex::new(N
 static MOVED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 /// Windows rtwm has made topmost (centred floats).
 static RAISED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
+/// Windows rtwm has asked to be drawn with square corners.
+static SQUARED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 /// Windows rtwm is currently hiding.
 static HIDDEN: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 /// Of those, the ones hidden with `SW_HIDE`, which must be shown again.
@@ -460,6 +463,7 @@ pub fn forget(win: WinId) {
     with(&UNSHOWN, |u| u.remove(&win));
     with(&PARKED, |p| p.remove(&win));
     with(&RAISED, |r| r.remove(&win));
+    with(&SQUARED, |s| s.remove(&win));
 }
 
 /// How windows on hidden layers are hidden.
@@ -785,6 +789,12 @@ pub fn emergency_restore() {
             set_topmost(win, false);
         }
     }
+    let squared: Vec<isize> = with(&SQUARED, |s| s.iter().copied().collect());
+    for win in squared {
+        if is_window(win) {
+            set_square_corners(win, false);
+        }
+    }
     let moved: Vec<isize> = with(&MOVED, |m| m.drain().collect());
     let placements: HashMap<isize, WINDOWPLACEMENT> = with(&PLACEMENTS, std::mem::take);
     for win in moved {
@@ -867,6 +877,26 @@ pub fn focus(win: WinId) {
             let _ = SetForegroundWindow(h);
             let _ = AttachThreadInput(me, fg_thread, false);
         }
+    }
+}
+
+/// Ask Windows to draw a window with square corners, or hand the choice
+/// back to the system. Windows refuses for windows of elevated processes;
+/// those keep their rounded corners. Only a window rtwm squared is reset, so
+/// an app's own choice is never overwritten.
+pub fn set_square_corners(win: WinId, on: bool) {
+    let was = with(&SQUARED, |s| if on { !s.insert(win) } else { s.remove(&win) });
+    if !on && !was {
+        return;
+    }
+    let pref = if on { DWMWCP_DONOTROUND } else { DWMWCP_DEFAULT };
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd(win),
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const _ as *const c_void,
+            std::mem::size_of_val(&pref) as u32,
+        );
     }
 }
 
@@ -1014,6 +1044,9 @@ impl Sys for WinSys {
     }
     fn restore(&mut self, win: WinId) {
         restore(win)
+    }
+    fn set_square_corners(&mut self, win: WinId, on: bool) {
+        set_square_corners(win, on)
     }
 }
 

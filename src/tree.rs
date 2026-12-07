@@ -271,6 +271,60 @@ impl Tree {
         false
     }
 
+    /// Move `win`'s left or right edge to the screen position `x` by setting
+    /// the split that edge belongs to, so the neighbour on that side takes or
+    /// gives up the space. Of the edges that can move (one that lies on the
+    /// border of `area` cannot), the one nearer to `x` is used. Returns false
+    /// if neither can.
+    pub fn set_edge_x(&mut self, win: WinId, area: Rect, gap: i32, x: i32) -> bool {
+        let Some(leaf) = self.find_leaf(win) else {
+            return false;
+        };
+        let mut path = vec![leaf];
+        while let Some(p) = self.slot(path[path.len() - 1]).parent {
+            path.push(p);
+        }
+        path.reverse();
+        // Walk down from the root, noting the deepest side-by-side split on
+        // each side of the window together with the area that split divides.
+        let mut rect = area;
+        let (mut left, mut right) = (None, None);
+        for pair in path.windows(2) {
+            let (id, child) = (pair[0], pair[1]);
+            let Node::Split { dir, ratio, a, .. } = self.slot(id).node else {
+                return false;
+            };
+            let (ra, rb) = rect.split(dir, ratio, gap);
+            let first = a == child;
+            if dir == Direction::Horizontal {
+                if first {
+                    right = Some((id, rect));
+                } else {
+                    left = Some((id, rect));
+                }
+            }
+            rect = if first { ra } else { rb };
+        }
+        // `rect` is now the window's own tile.
+        let nearer_left = (x - rect.x).abs() < (x - rect.right()).abs();
+        let (id, split, is_left) = match (left, right) {
+            (Some((id, s)), Some(_)) if nearer_left => (id, s, true),
+            (_, Some((id, s))) => (id, s, false),
+            (Some((id, s)), None) => (id, s, true),
+            (None, None) => return false,
+        };
+        let avail = split.w - gap;
+        if avail <= 0 {
+            return false;
+        }
+        // The first part ends at the boundary; the second starts a gap later.
+        let first = if is_left { x - gap - split.x } else { x - split.x };
+        if let Node::Split { ratio, .. } = &mut self.slot_mut(id).node {
+            *ratio = (first as f32 / avail as f32).clamp(MIN_RATIO, MAX_RATIO);
+        }
+        true
+    }
+
     /// Compute each window's rectangle inside `area`, leaving `gap` pixels
     /// between neighbouring windows.
     pub fn layout(&self, area: Rect, gap: i32) -> Vec<(WinId, Rect)> {
@@ -489,6 +543,64 @@ mod tests {
         assert!(!t.resize(1, V, 0.1));
         t.balance();
         assert_eq!(rect(&t, 1).w, 500);
+    }
+
+    #[test]
+    fn an_edge_is_set_to_an_exact_position() {
+        let mut t = Tree::new();
+        t.insert(1, None, H);
+        assert!(!t.set_edge_x(1, AREA, GAP, 300), "a lone window has no split");
+        t.insert(2, Some(1), H);
+        // Window 2's right edge is the border of the area: its left edge moves.
+        assert!(t.set_edge_x(2, AREA, GAP, 300));
+        assert_eq!(rect(&t, 2), Rect::new(300, 0, 708, 808));
+        assert_eq!(rect(&t, 1).right() + GAP, 300);
+        // Window 1 can only move its right edge, wherever the pointer is.
+        assert!(t.set_edge_x(1, AREA, GAP, 100));
+        assert_eq!(rect(&t, 1), Rect::new(0, 0, 100, 808));
+        assert!(t.set_edge_x(1, AREA, GAP, 700));
+        assert_eq!(rect(&t, 1).w, 700);
+        assert_eq!(rect(&t, 2).x, 708);
+        // No tile is squeezed out of existence.
+        assert!(t.set_edge_x(1, AREA, GAP, 5));
+        assert_eq!(rect(&t, 1).w, (1000.0f32 * MIN_RATIO).round() as i32);
+        assert!(!t.set_edge_x(9, AREA, GAP, 5));
+    }
+
+    #[test]
+    fn the_nearer_edge_of_a_middle_window_moves() {
+        // 1 | 2 | 3
+        let mut t = Tree::new();
+        t.insert(1, None, H);
+        t.insert(2, Some(1), H);
+        t.insert(3, Some(2), H);
+        assert_eq!(rect(&t, 2), Rect::new(508, 0, 246, 808));
+        // Near its left edge: the split with window 1 moves, 3 keeps its place
+        // in the right-hand part.
+        assert!(t.set_edge_x(2, AREA, GAP, 520));
+        assert_eq!(rect(&t, 1).w, 512);
+        assert_eq!(rect(&t, 2).x, 520);
+        // Near its right edge: only the split with window 3 moves.
+        assert!(t.set_edge_x(2, AREA, GAP, 700));
+        let (r2, r3) = (rect(&t, 2), rect(&t, 3));
+        assert_eq!((r2.x, r2.right()), (520, 700));
+        assert_eq!((r3.x, r3.right()), (708, 1008));
+    }
+
+    #[test]
+    fn stacked_windows_share_the_edge_that_moves() {
+        // 1 | 2
+        //   | 3
+        let mut t = Tree::new();
+        t.insert(1, None, H);
+        t.insert(2, Some(1), H);
+        t.insert(3, Some(2), V);
+        assert!(t.set_edge_x(3, AREA, GAP, 400));
+        assert_eq!(rect(&t, 3).x, 400);
+        assert_eq!(rect(&t, 2).x, 400);
+        assert_eq!(rect(&t, 1).w, 392);
+        // The split between 2 and 3 is not a left or right edge.
+        assert_eq!(rect(&t, 2).h, 400);
     }
 
     #[test]

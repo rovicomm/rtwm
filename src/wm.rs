@@ -28,6 +28,8 @@ const TERMINAL_HINT_MS: u64 = 8000;
 const DISPLAY_SETTLE_MS: u64 = 3000;
 /// Delay before checking once more that everything is where it belongs.
 const DISPLAY_RECHECK_MS: u64 = 1500;
+/// The narrowest a floating window is made by the click that resizes it.
+const MIN_RESIZE_WIDTH: i32 = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorInfo {
@@ -76,6 +78,9 @@ pub trait Sys {
     fn launch(&mut self, command: &str);
     /// Put the window back where `remember` found it.
     fn restore(&mut self, win: WinId);
+    /// Ask for the window to be drawn with square corners (`true`), or hand
+    /// the choice back to the system.
+    fn set_square_corners(&mut self, win: WinId, on: bool);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -674,6 +679,9 @@ impl Wm {
         }
 
         sys.remember(win);
+        if self.cfg.general.square_corners {
+            sys.set_square_corners(win, true);
+        }
         self.windows.insert(
             win,
             Managed {
@@ -796,6 +804,10 @@ impl Wm {
         }
         self.detach(win);
         let w = self.windows.remove(&win).expect("checked above");
+        if self.cfg.general.square_corners {
+            // No longer rtwm's to style (a window that is gone ignores this).
+            sys.set_square_corners(win, false);
+        }
         let now = sys.now_ms();
         // Windows will now activate the next window in z-order, which may sit on
         // a hidden layer. Treat such an activation as a fallback for a moment.
@@ -1925,8 +1937,53 @@ impl Wm {
                     self.apply(sys);
                 }
             }
+            Command::ResizeEdgeTo(x) => self.resize_edge_to(sys, x),
         }
         Outcome::Continue
+    }
+
+    /// Move the focused window's nearest left or right edge to the screen
+    /// position `x`. A tiled window trades the space with its neighbour; a
+    /// floating one is resized on its own.
+    fn resize_edge_to(&mut self, sys: &mut dyn Sys, x: i32) {
+        let Some(win) = self.focused else {
+            return;
+        };
+        let Some(w) = self.windows.get(&win) else {
+            return;
+        };
+        let (mon, layer, floating) = (w.monitor, w.layer, w.floating);
+        // Only the window the user is looking at: `focused` is not updated
+        // while one of rtwm's own windows (or the desktop) is in front.
+        if sys.foreground() != win
+            || w.fullscreen
+            || w.minimized
+            || w.zoomed
+            || sys.is_maximized(win)
+            || !self.layer_showing(mon, layer)
+        {
+            return;
+        }
+        if floating {
+            let Some(f) = sys.frame_rect(win) else {
+                return;
+            };
+            let (left, right) = if (x - f.x).abs() < (x - f.right()).abs() {
+                (x.min(f.right() - MIN_RESIZE_WIDTH), f.right())
+            } else {
+                (f.x, x.max(f.x + MIN_RESIZE_WIDTH))
+            };
+            sys.set_rect(win, Rect::new(left, f.y, right - left, f.h));
+        } else {
+            let area = self.tiling_area(mon);
+            let gap = self.cfg.general.inner_gap.max(0);
+            if self.monitors[mon].layers[layer]
+                .tree
+                .set_edge_x(win, area, gap, x)
+            {
+                self.apply(sys);
+            }
+        }
     }
 
     // ------------------------------------------------------- config / shutdown
@@ -1940,6 +1997,12 @@ impl Wm {
             self.router.mode = mode;
         }
         self.router.set_overrides(cfg.pinned_overrides());
+        let square = cfg.general.square_corners;
+        if square != self.cfg.general.square_corners {
+            for win in self.windows.keys() {
+                sys.set_square_corners(*win, square);
+            }
+        }
         self.cfg = cfg;
         self.invalidate();
         self.apply(sys);
@@ -1957,6 +2020,9 @@ impl Wm {
                 .is_some_and(|w| std::mem::take(&mut w.raised))
             {
                 sys.set_topmost(win, false);
+            }
+            if self.cfg.general.square_corners {
+                sys.set_square_corners(win, false);
             }
             sys.restore(win);
         }

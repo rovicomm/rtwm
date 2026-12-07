@@ -17,6 +17,7 @@ mod keys;
 mod logging;
 mod pinned;
 mod platform;
+mod settings;
 mod taskbar;
 mod tray;
 mod tree;
@@ -42,6 +43,7 @@ USAGE
   rtwm uninstall-autostart
   rtwm usage fetch           fetch and print current Claude usage
   rtwm usage auth            show authentication status
+  rtwm settings [--config <file>]  open the settings window (also in the tray menu)
   rtwm config-path           print the configuration file location
   rtwm help
 
@@ -278,6 +280,28 @@ fn main() {
         "send" => {
             let text = args[1..].join(" ");
             match app::send_command(&text) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("rtwm: {e}");
+                    1
+                }
+            }
+        }
+        "settings" => {
+            let path = option_value(&args, "--config")
+                .map(PathBuf::from)
+                .unwrap_or_else(config::default_path);
+            let _ = config::ensure_exists(&path);
+            // A running rtwm reads the default file, so only then is there
+            // anything to tell it.
+            let on_saved: fn() = if path == config::default_path() {
+                || {
+                    let _ = app::send_command("reload");
+                }
+            } else {
+                || {}
+            };
+            match settings::window::run_standalone(&path, on_saved) {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("rtwm: {e}");
