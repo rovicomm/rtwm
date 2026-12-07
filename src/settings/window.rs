@@ -93,7 +93,7 @@ const ROWS: &[Row] = &[
     Row::Check(BAR_ENABLED, "Show the bar"),
     Row::Check(BAR_SQUARE, "Square bar"),
     Row::Check(BAR_BOLD, "Bold text"),
-    Row::Check(OCCUPIED_DOT, "Dot under layers with windows (off: coloured number)"),
+    Row::Check(OCCUPIED_DOT, "Dots under layers with windows (off: number in the dot's colour)"),
     Row::Int(BAR_HEIGHT, "Height"),
     Row::Text(BAR_FONT, "Font"),
     Row::Number(BAR_FONT_SIZE, "Font size"),
