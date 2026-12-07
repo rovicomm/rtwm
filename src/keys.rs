@@ -98,6 +98,9 @@ pub enum Command {
     Balance,
     /// Grow (positive) or shrink the focused window along a direction.
     Resize(Direction, f32),
+    /// Move the focused window's nearest left or right edge to this screen
+    /// x (the alt+shift+click resize). It has no text form.
+    ResizeEdgeTo(i32),
 }
 
 fn vk_for_name(name: &str) -> Option<u32> {

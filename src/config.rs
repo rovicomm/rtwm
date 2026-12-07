@@ -21,6 +21,7 @@ pub struct Config {
     pub terminal: Terminal,
     pub pinned: Pinned,
     pub usage: Usage,
+    pub mouse: Mouse,
     pub rules: Vec<Rule>,
     /// chord -> command. Merged over the built-in defaults; the value "none"
     /// removes a default binding.
@@ -41,6 +42,8 @@ pub struct General {
     /// Layer keys act on the primary monitor, and with Ctrl added on the
     /// secondary. Off: they act on the focused monitor.
     pub alt_picks_screen: bool,
+    /// Ask Windows to draw managed windows without rounded corners.
+    pub square_corners: bool,
 }
 
 impl Default for General {
@@ -51,6 +54,7 @@ impl Default for General {
             top_gap: 30,
             hide_method: "behind".into(),
             alt_picks_screen: true,
+            square_corners: false,
         }
     }
 }
@@ -110,6 +114,14 @@ pub struct Bar {
     pub active: String,
     pub occupied: String,
     pub empty: String,
+    /// Draw the bar, the active layer's chip and the gauges with square
+    /// corners instead of as pills.
+    pub square: bool,
+    /// Semi-bold text (the default) or regular weight.
+    pub bold: bool,
+    /// Mark layers that hold windows with a dot under the digit. Off: no
+    /// dot, and the digit itself is drawn in the `occupied` colour.
+    pub occupied_dot: bool,
 }
 
 impl Default for Bar {
@@ -127,6 +139,9 @@ impl Default for Bar {
             active: "#2ab4ff".into(),
             occupied: "#7fc4ee".into(),
             empty: "#566076".into(),
+            square: false,
+            bold: true,
+            occupied_dot: true,
         }
     }
 }
@@ -164,6 +179,9 @@ pub struct Highlight {
     pub width: i32,
     /// How far the soft glow reaches beyond the line, in pixels. 0 turns it off.
     pub glow: i32,
+    /// Square corners. Also used whenever `general.square_corners` is on,
+    /// so the outline matches the windows.
+    pub square: bool,
 }
 
 impl Default for Highlight {
@@ -173,6 +191,7 @@ impl Default for Highlight {
             color: "#2ab4ff".into(),
             width: 2,
             glow: 8,
+            square: false,
         }
     }
 }
@@ -217,6 +236,10 @@ pub struct Usage {
     pub poll_interval_ms: u32,
     /// A figure at or above this percentage is drawn in the warning colour.
     pub warn_percent: u8,
+    /// Show the 5-hour figure.
+    pub show_5h: bool,
+    /// Show the 7-day figure.
+    pub show_7d: bool,
 }
 
 pub const USAGE_MIN_POLL_MS: u32 = 30_000;
@@ -227,7 +250,32 @@ impl Default for Usage {
             enabled: false,
             poll_interval_ms: 120_000,
             warn_percent: 80,
+            show_5h: true,
+            show_7d: true,
         }
+    }
+}
+
+impl Usage {
+    /// Whether the meter has anything to show: it is switched on and at
+    /// least one of its figures is.
+    pub fn active(&self) -> bool {
+        self.enabled && (self.show_5h || self.show_7d)
+    }
+}
+
+/// Mouse actions.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Mouse {
+    /// alt+shift+left click moves the focused window's nearest left or right
+    /// edge to the pointer. The click is then not passed on to apps.
+    pub resize_click: bool,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self { resize_click: true }
     }
 }
 
@@ -687,6 +735,11 @@ mod tests {
             Command::MoveToScratch
         );
         assert!(c.highlight.enabled);
+        // The look options all start out as rtwm has always looked.
+        assert!(!c.general.square_corners && !c.bar.square && !c.highlight.square);
+        assert!(c.bar.bold && c.bar.occupied_dot);
+        assert!(c.usage.show_5h && c.usage.show_7d);
+        assert!(c.mouse.resize_click);
     }
 
     #[test]
@@ -716,6 +769,17 @@ mod tests {
             builtin.pinned.hint_timeout_ms
         );
         assert_eq!(shipped.keymap().unwrap(), builtin.keymap().unwrap());
+        assert_eq!(
+            shipped.general.square_corners,
+            builtin.general.square_corners
+        );
+        assert_eq!(shipped.bar.square, builtin.bar.square);
+        assert_eq!(shipped.bar.bold, builtin.bar.bold);
+        assert_eq!(shipped.bar.occupied_dot, builtin.bar.occupied_dot);
+        assert_eq!(shipped.highlight.square, builtin.highlight.square);
+        assert_eq!(shipped.usage.show_5h, builtin.usage.show_5h);
+        assert_eq!(shipped.usage.show_7d, builtin.usage.show_7d);
+        assert_eq!(shipped.mouse.resize_click, builtin.mouse.resize_click);
     }
 
     #[test]
@@ -798,6 +862,12 @@ mod tests {
         assert!(Config::parse("[usage]\npoll_interval_ms = 5000").is_err());
         assert!(Config::parse("[usage]\nwarn_percent = 101").is_err());
         assert!(Config::parse("[usage]\nposition = \"right\"").is_err());
+        // With both figures hidden there is nothing to ask for.
+        let c = Config::parse("[usage]\nenabled = true\nshow_5h = false").unwrap();
+        assert!(c.usage.active());
+        let c =
+            Config::parse("[usage]\nenabled = true\nshow_5h = false\nshow_7d = false").unwrap();
+        assert!(!c.usage.active());
     }
 
     #[test]

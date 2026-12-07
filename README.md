@@ -52,6 +52,8 @@ With one monitor the Ctrl forms act on that monitor too, and with more than two 
 
 With the mouse: drag a tiled window onto another to swap them, drag it to the other monitor to move it there (it lands on the monitor the pointer is on when you let go; a floating window keeps the spot you dropped it at), drag a window edge to resize the split. Click a layer number in a monitor's bar to switch that monitor to it.
 
+`alt+shift+left click` moves the focused window's nearest left or right edge to the pointer: click 80 pixels into a window to make it 80 wide. A tiled window trades the space with its neighbour (an edge on the screen border cannot move, so the other one does); a floating window is resized on its own. While this is on, apps never receive `alt+shift+click`, which some use themselves (column selection in VS Code, for example). Turn it off with `resize_click = false` under `[mouse]`.
+
 `Win+number` is never captured. Windows keeps handling it; rtwm only watches it to know which layer the app belongs on.
 
 ## Stash
@@ -110,6 +112,8 @@ Only do this if the thumbprint matches: it makes Windows accept anything signed 
 
 `%APPDATA%\rtwm\config.toml` is created on first run, with every option commented. `rtwm config-path` prints the location, and the tray menu opens it. The tray menu also has an About entry with the version and a link to the repository.
 
+**Settings...** in the tray menu (or `rtwm settings`) opens a small window for the common options: gaps, the bar's and the highlight's look, the usage meter, the mouse resize. Save writes them into the same file, leaving your comments and everything else in it alone, and rtwm takes them into use at once. Key bindings, rules and the rest are set in the file.
+
 rtwm used to be called winmgr. On its first start it copies `%APPDATA%\winmgr\config.toml` if there is no rtwm configuration yet. If winmgr was set to start at sign-in, run `rtwm install-autostart` once: it replaces the old entry.
 
 A file with an error is rejected with a message, and the previous settings stay in effect.
@@ -118,14 +122,19 @@ A file with an error is rejected with a message, and the previous settings stay 
 [general]
 inner_gap = 8
 outer_gap = 8
+square_corners = true     # square corners on the windows rtwm manages (and on the highlight)
 
 [bar]
 reserve_space = true      # keep windows below the bar instead of drawing it over them
+square = true             # a rectangular bar instead of a pill
+bold = false              # regular weight text
+occupied_dot = false      # no dot under layers with windows; their number changes colour instead
 
 [highlight]
 color = "#2ab4ff"
 width = 2
 glow = 8                  # 0 for a plain line
+square = true             # square corners
 
 [terminal]
 command = "wt.exe -w new" # what alt+shift+enter starts
@@ -149,6 +158,11 @@ layer = 9
 
 [usage]
 enabled = true            # Claude usage meter in the bar (off by default)
+show_5h = true            # which of its two figures to show
+show_7d = false
+
+[mouse]
+resize_click = false      # give alt+shift+click back to apps
 
 [keybindings]
 "alt+enter" = "toggle_floating"
@@ -193,4 +207,4 @@ rustup override set stable-x86_64-pc-windows-gnullvm
 cargo build --release
 ```
 
-The logic (tiling tree, layers, window classification, routing, config) is pure Rust behind a small `Sys` trait and is covered by unit tests against a fake desktop. Only `platform.rs`, `app.rs`, `bar.rs`, `taskbar.rs` and `tray.rs` touch Win32.
+The logic (tiling tree, layers, window classification, routing, config) is pure Rust behind a small `Sys` trait and is covered by unit tests against a fake desktop. Only `platform.rs`, `app.rs`, `bar.rs`, `highlight.rs`, `taskbar.rs`, `tray.rs` and `settings/window.rs` touch Win32.

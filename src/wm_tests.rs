@@ -26,6 +26,8 @@ struct FakeWin {
     /// The system refuses to move this window (elevated process).
     immovable: bool,
     topmost: bool,
+    /// Asked to be drawn with square corners.
+    square: bool,
 }
 
 #[derive(Default)]
@@ -87,6 +89,7 @@ impl Fake {
                 set_rect_calls: 0,
                 immovable: false,
                 topmost: false,
+                square: false,
             },
         );
         self.order.insert(0, id);
@@ -187,6 +190,11 @@ impl Sys for Fake {
                 w.frame = r;
             }
             w.restored = true;
+        }
+    }
+    fn set_square_corners(&mut self, win: WinId, on: bool) {
+        if let Some(w) = self.wins.get_mut(&win) {
+            w.square = on;
         }
     }
 }
@@ -2085,4 +2093,87 @@ fn terminal_from_the_key_gets_focus_even_if_windows_did_not_give_it() {
     wm.handle_command(&mut sys, Command::ToggleFloating);
     assert!(!wm.windows[&2].floating);
     assert!(!wm.windows[&1].floating);
+}
+
+#[test]
+fn a_click_moves_the_focused_tiles_nearest_edge() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    // Window 2 has focus; its right edge is the screen's, so its left moves.
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(1300));
+    let (a, b) = (sys.frame(1), sys.frame(2));
+    assert_eq!((b.x, b.right()), (1300, AREA.right()));
+    assert_eq!(a.right() + 8, 1300, "window 1 took the space");
+    // The other way round: window 1 ends where the pointer is.
+    activate(&mut wm, &mut sys, 1);
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(600));
+    let (a, b) = (sys.frame(1), sys.frame(2));
+    assert_eq!((a.x, a.right()), (AREA.x, 600));
+    assert_eq!((b.x, b.right()), (608, AREA.right()));
+    assert!(!wm.windows[&1].floating && !wm.windows[&2].floating);
+}
+
+#[test]
+fn a_click_resizes_a_floating_window_on_its_own() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    wm.handle_command(&mut sys, Command::ToggleFloating);
+    assert!(wm.windows[&2].floating);
+    let (tile, f) = (sys.frame(1), sys.frame(2));
+    // 200 px inside the right edge: the window becomes that much narrower.
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(f.right() - 200));
+    assert_eq!(sys.frame(2), Rect { w: f.w - 200, ..f });
+    // Near the left edge, that edge moves and the right one stays.
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(f.x + 100));
+    let g = sys.frame(2);
+    assert_eq!((g.x, g.right()), (f.x + 100, f.right() - 200));
+    assert_eq!((g.y, g.h), (f.y, f.h));
+    // Outside the window, the nearer edge follows the pointer outwards.
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(f.right()));
+    assert_eq!(sys.frame(2).right(), f.right());
+    // A window is never made too narrow to grab.
+    sys.wins.get_mut(&2).unwrap().frame = Rect { w: 200, ..f };
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(f.x + 90));
+    assert_eq!(sys.frame(2), Rect::new(f.x + 80, f.y, 120, f.h));
+    assert_eq!(sys.frame(1), tile, "the tiles are not involved");
+}
+
+#[test]
+fn the_click_only_acts_on_the_window_in_front() {
+    let (mut wm, mut sys) = setup();
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    let before = (sys.frame(1), sys.frame(2));
+    // Something rtwm does not manage is in front (its own settings window).
+    sys.fg = 99;
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(1300));
+    assert_eq!((sys.frame(1), sys.frame(2)), before);
+    // A full-screen window keeps the whole monitor.
+    sys.fg = 2;
+    wm.handle_command(&mut sys, Command::ToggleFullscreen);
+    let full = sys.frame(2);
+    wm.handle_command(&mut sys, Command::ResizeEdgeTo(1300));
+    assert_eq!((sys.frame(1), sys.frame(2)), (before.0, full));
+}
+
+#[test]
+fn square_corners_follow_the_setting() {
+    let square = || Config::parse("[general]\nsquare_corners = true").unwrap();
+    let mut sys = Fake::two_monitors();
+    let mut wm = Wm::new(square(), &mut sys);
+    open(&mut wm, &mut sys, 1, main_window(NOTEPAD, ON_PRIMARY));
+    open(&mut wm, &mut sys, 2, main_window(EDGE, ON_PRIMARY));
+    assert!(sys.wins[&1].square && sys.wins[&2].square);
+    // Switched off on reload, and on again.
+    wm.set_config(&mut sys, Config::default());
+    assert!(!sys.wins[&1].square && !sys.wins[&2].square);
+    open(&mut wm, &mut sys, 3, main_window(NOTEPAD, ON_PRIMARY));
+    assert!(!sys.wins[&3].square, "off means windows are left as they are");
+    wm.set_config(&mut sys, square());
+    assert!(sys.wins[&1].square && sys.wins[&2].square && sys.wins[&3].square);
+    // Exiting hands every window back the way it was.
+    wm.restore_all(&mut sys);
+    assert!(sys.wins.values().all(|w| !w.square));
 }
