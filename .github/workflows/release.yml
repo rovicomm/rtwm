@@ -73,9 +73,21 @@ jobs:
           }
           $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_PFX_BASE64))
-          $password = ConvertTo-SecureString $env:SIGNING_CERT_PASSWORD -AsPlainText -Force
-          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
-          Remove-Item $pfx
+          # ConvertTo-SecureString refuses an empty string, and a PFX may
+          # well have no password.
+          $password = if ($env:SIGNING_CERT_PASSWORD) {
+            ConvertTo-SecureString $env:SIGNING_CERT_PASSWORD -AsPlainText -Force
+          } else {
+            [securestring]::new()
+          }
+          try {
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          } catch {
+            $hint = if ($env:SIGNING_CERT_PASSWORD) { 'Check that SIGNING_CERT_PASSWORD is its password.' } else { 'SIGNING_CERT_PASSWORD is empty or missing.' }
+            throw "Could not open the signing certificate: $($_.Exception.Message) $hint"
+          } finally {
+            Remove-Item $pfx
+          }
           $committed = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path assets/rtwm-signing.cer).Path)
           if ($cert.Thumbprint -ne $committed.Thumbprint) {
             throw 'The certificate in the secret is not assets/rtwm-signing.cer. Update one of them.'
@@ -90,10 +102,18 @@ jobs:
           if ($check.Status -eq 'HashMismatch') { throw 'The signature does not match the file.' }
           Write-Host "Signed by $($cert.Subject), thumbprint $($cert.Thumbprint)"
 
+      # The certificate goes out with the exe, so the README's trust commands
+      # work on what was downloaded. Both files sit in one folder, so they
+      # land at the top of the artifact.
+      - name: Put the certificate next to the exe
+        run: cp assets/rtwm-signing.cer target/release/
+
       - uses: actions/upload-artifact@v7
         with:
           name: rtwm-v${{ steps.version.outputs.version }}
-          path: target/release/rtwm.exe
+          path: |
+            target/release/rtwm.exe
+            target/release/rtwm-signing.cer
           if-no-files-found: error
 
   publish:
@@ -113,7 +133,7 @@ jobs:
           TAG: v${{ needs.build.outputs.version }}
         run: |
           sha256sum rtwm.exe > rtwm.exe.sha256
-          gh release create "$TAG" rtwm.exe rtwm.exe.sha256 \
+          gh release create "$TAG" rtwm.exe rtwm.exe.sha256 rtwm-signing.cer \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "rtwm $TAG" \

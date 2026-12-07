@@ -1107,9 +1107,16 @@ impl Wm {
                 }
             }
             Event::Hidden(win) => {
-                // Hiding done by rtwm itself must not drop the window.
                 if self.windows.get(&win).is_some_and(|w| w.cloaked) {
-                    return;
+                    // Hiding done by rtwm itself must not drop the window.
+                    if sys.info(win).is_some_and(|i| i.visible) {
+                        return;
+                    }
+                    // The app hid it while it sat on a hidden layer (a copy
+                    // dialog that finished, say). Undo rtwm's own hiding
+                    // first, so the window is at home if the app shows it
+                    // again.
+                    self.set_cloak(sys, win, false);
                 }
                 self.unmanage(sys, win);
             }
