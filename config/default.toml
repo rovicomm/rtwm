@@ -18,6 +18,7 @@ hide_method = "behind"
 # layouts that type characters with AltGr + a digit, true takes those key
 # presses over.
 alt_picks_screen = true
+square_corners = false  # true: windows rtwm manages get square corners, and the highlight follows
 
 [floating]
 # Only real, resizable main windows are tiled. Dialogs, popups, installers and
@@ -46,6 +47,9 @@ foreground = "#dce6f5"
 active = "#2ab4ff"      # the layer currently shown
 occupied = "#7fc4ee"    # layers that contain windows
 empty = "#566076"
+square = false          # true: a rectangular bar instead of a pill
+bold = true             # false: regular weight text
+occupied_dot = true     # false: no dot under layers with windows; their number is drawn in `occupied` instead
 
 [highlight]
 # The outline around the focused window.
@@ -53,6 +57,7 @@ enabled = true
 color = "#2ab4ff"
 width = 2               # line thickness
 glow = 8                # soft glow beyond the line; 0 for a plain line
+square = false          # true: square corners
 
 [terminal]
 # alt+shift+enter starts this. Its window opens as a centred float on the layer you
@@ -115,5 +120,14 @@ route_existing = true    # at startup, also send already-open pinned apps to the
 enabled = false
 poll_interval_ms = 120000   # how often to ask; at least 30000
 warn_percent = 80           # at or above this the figure is drawn in orange
+show_5h = true              # the 5-hour figure
+show_7d = true              # the 7-day figure
+
+[mouse]
+# alt+shift+left click moves the focused window's nearest left or right edge
+# to the pointer: a tiled window trades the space with its neighbour, a
+# floating one is resized. While this is on, apps never see alt+shift+click
+# (VS Code uses it for column selection, for example).
+resize_click = true
 
 [keybindings]

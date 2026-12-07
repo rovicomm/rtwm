@@ -1,4 +1,5 @@
-//! Notification-area icon with a small menu (reload, edit config, about, exit).
+//! Notification-area icon with a small menu (reload, settings, edit config,
+//! about, exit).
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT};
@@ -22,6 +23,7 @@ const ICON_ID: u32 = 1;
 pub enum Choice {
     Reload,
     Retile,
+    Settings,
     EditConfig,
     OpenLog,
     OpenRepository,
@@ -37,7 +39,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// rtwm's own icon (resource 1 in the exe, see build.rs) at the small-icon
 /// size, or the stock application icon if it cannot be loaded.
-fn icon() -> HICON {
+pub fn icon() -> HICON {
     unsafe {
         let own = GetModuleHandleW(None).ok().and_then(|hinst| {
             LoadImageW(
@@ -92,7 +94,8 @@ pub fn menu(hwnd: HWND) -> Option<Choice> {
         let menu = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(menu, MF_STRING, 1, w!("Reload configuration\talt+shift+r"));
         let _ = AppendMenuW(menu, MF_STRING, 2, w!("Retile all windows\talt+shift+t"));
-        let _ = AppendMenuW(menu, MF_STRING, 3, w!("Edit configuration"));
+        let _ = AppendMenuW(menu, MF_STRING, 7, w!("Settings..."));
+        let _ = AppendMenuW(menu, MF_STRING, 3, w!("Edit configuration file"));
         let _ = AppendMenuW(menu, MF_STRING, 4, w!("Open log"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         // About: name and version to read, and the repository to open.
@@ -142,6 +145,7 @@ pub fn menu(hwnd: HWND) -> Option<Choice> {
             4 => Some(Choice::OpenLog),
             5 => Some(Choice::Exit),
             6 => Some(Choice::OpenRepository),
+            7 => Some(Choice::Settings),
             _ => None,
         }
     }

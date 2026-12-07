@@ -19,7 +19,7 @@ cargo build --release
 
 ## Architecture
 
-- **`src/main.rs`**: CLI entrypoint. Subcommands: `run`, `dump`, `dump-taskbar`, `rescue`, `install-autostart`, `uninstall-autostart`, `send <command>`, `usage fetch|auth`, `test-window`.
+- **`src/main.rs`**: CLI entrypoint. Subcommands: `run`, `dump`, `dump-taskbar`, `rescue`, `install-autostart`, `uninstall-autostart`, `send <command>`, `usage fetch|auth`, `settings`, `test-window`.
 - **`src/wm.rs`**: Window manager state machine (monitors, layers, tiling tree, focus). Pure logic, tested in `wm_tests.rs`.
 - **`src/platform.rs`**: Win32 implementation of the `Sys` trait. Only this file touches Win32 APIs.
 - **`src/classify.rs`**: Window classification policy (tile/float/ignore). Testable without Win32.
@@ -27,6 +27,7 @@ cargo build --release
 - **`src/pinned.rs`**: Taskbar pin routing to layers.
 - **`src/bar.rs`**, **`src/taskbar.rs`**, **`src/tray.rs`**: UI components (top bar, taskbar button, tray icon). The tray menu's About submenu takes the version and repository link from `Cargo.toml`.
 - **`src/draw.rs`**: Software canvas for the bar and the focus highlight. `glow_rounded_rect` must leave the interior untouched: the highlight draws it around a whole window.
+- **`src/settings.rs`**, **`src/settings/window.rs`**: Settings window (tray menu, or `rtwm settings` as its own process). `settings.rs` is pure: `Values` and `apply_to_toml`, which edits the config text in place with `toml_edit`. `window.rs` holds the Win32 controls.
 - **`src/usage.rs`**, **`src/usage/`**: Claude usage meter. `auth.rs` reads Claude Code's token (read only), `fetch.rs` makes the HTTPS request. Drawn by `bar.rs` as a segment after the clock.
 
 ## Key Heuristics & Delays
@@ -49,11 +50,13 @@ cargo build --release
 Config file: `%APPDATA%\rtwm\config.toml` (created on first run). Reload with `alt+shift+r`. Errors are rejected; previous settings persist.
 
 Key sections:
-- `[general]`: gaps, hide_method (`behind`/`offscreen`/`hide`)
-- `[bar]`: top bar visibility and style
+- `[general]`: gaps, hide_method (`behind`/`offscreen`/`hide`), square_corners
+- `[bar]`: top bar visibility and style (square, bold, occupied_dot)
+- `[highlight]`: focus outline (color, width, glow, square)
+- `[mouse]`: resize_click (alt+shift+left click moves the focused window's nearest left/right edge to the pointer). On by default.
 - `[floating]`: settle_ms, min_tile_width/height, on_self_move (`float`/`retile`)
 - `[pinned]`: taskbar pin routing to layers
-- `[usage]`: Claude usage meter in the bar (enabled, poll_interval_ms, warn_percent). Off by default.
+- `[usage]`: Claude usage meter in the bar (enabled, poll_interval_ms, warn_percent, show_5h, show_7d). Off by default.
 - `[[rules]]`: per-app overrides (action: `ignore`/`float`/`tile`, layer)
 
 ## Common Issues & Gotchas
@@ -69,6 +72,15 @@ If rtwm is killed while windows are hidden off-screen, run `rtwm rescue` to brin
 
 ### Usage meter
 The request blocks, so it runs on a worker thread (`request_usage` in `app.rs`) and hands its answer to the main thread through `USAGE_RESULT` plus a wake-up message. Never call `usage::fetch_now` from the main thread: it owns the keyboard hook. The endpoint is undocumented and the token belongs to Claude Code, so every failure only changes what the bar shows (`usage ?`) and is logged once. The token file is `%USERPROFILE%\.claude\.credentials.json`, key `claudeAiOauth.accessToken`.
+
+### Mouse hook
+`WH_MOUSE_LL` runs on its own thread (`set_mouse_hook` in `app.rs`), installed only while `mouse.resize_click` is on. Every pointer movement on the system waits for the hook, so it must never wait for the main thread: it only posts `WM_MOUSE_RESIZE` to the main window, which queues `Command::ResizeEdgeTo`. It cannot use `push`: the queue is thread-local.
+
+### Settings window
+It is rtwm's own window, so no window events arrive for it and `wm.focused` goes stale while it is in front; commands that act on the focused window must check `sys.foreground()`. Its class `rtwm_settings` is in `IGNORE_CLASSES` so a retile does not adopt it. Saving goes through `settings::apply_to_toml`, which only touches keys whose value changed and validates the result with `Config::parse` before anything is written. A new option needs a field in `Values`, a line in `entries()`, a row and an id in `window.rs`, and the key in `config/default.toml`.
+
+### Square corners
+`platform::set_square_corners` records the windows it changed in `SQUARED` so the panic path can undo them, and only resets windows in that set. Windows refuses the request for elevated windows; they stay rounded. The highlight is drawn square when either `highlight.square` or `general.square_corners` is on.
 
 ### Shipped default config
 `config/default.toml` is embedded and written on first run. Every key in it must exist in `config.rs` (sections reject unknown keys) and match the built-in defaults; `shipped_default_file_parses_and_matches_builtin_defaults` checks this.

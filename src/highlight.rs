@@ -36,6 +36,8 @@ pub struct Highlight {
     color: Rgba,
     width: f32,
     glow: f32,
+    /// Square corners instead of Windows 11's rounded ones.
+    square: bool,
     /// What is currently outlined: window and its frame.
     shown: Option<(WinId, Rect)>,
     /// Size the outline was last rendered for.
@@ -44,7 +46,8 @@ pub struct Highlight {
 }
 
 impl Highlight {
-    pub fn create(cfg: &config::Highlight) -> Option<Highlight> {
+    /// `square` draws the outline with square corners.
+    pub fn create(cfg: &config::Highlight, square: bool) -> Option<Highlight> {
         unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
             let wc = WNDCLASSW {
@@ -74,6 +77,7 @@ impl Highlight {
                 color: config::parse_color(&cfg.color).unwrap_or([0.16, 0.71, 1.0, 1.0]),
                 width: cfg.width.max(1) as f32,
                 glow: cfg.glow.max(0) as f32,
+                square,
                 shown: None,
                 rendered: None,
                 topmost: false,
@@ -107,7 +111,11 @@ impl Highlight {
             let grow = stroke - 1.0;
             let (ox, oy) = (m - grow, m - grow);
             let (ow, oh) = (frame.w as f32 + 2.0 * grow, frame.h as f32 + 2.0 * grow);
-            let radius = CORNER_RADIUS * scale + grow;
+            let radius = if self.square {
+                0.0
+            } else {
+                CORNER_RADIUS * scale + grow
+            };
             let mut canvas = Canvas::new(w, h);
             let halo = [
                 self.color[0],
@@ -129,7 +137,7 @@ impl Highlight {
                 oy + stroke - 1.0,
                 ow - 2.0 * (stroke - 1.0),
                 oh - 2.0 * (stroke - 1.0),
-                radius - (stroke - 1.0),
+                (radius - (stroke - 1.0)).max(0.0),
                 1.0,
                 core,
             );

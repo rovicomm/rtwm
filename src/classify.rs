@@ -112,6 +112,7 @@ const IGNORE_CLASSES: &[&str] = &[
     "rtwm_bar",
     "rtwm_highlight",
     "rtwm_msg",
+    "rtwm_settings",
 ];
 
 /// Dialog and installer window classes that always float.
