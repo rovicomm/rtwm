@@ -428,6 +428,9 @@ impl Bar {
             return;
         };
         let measure = |s: &[u16]| {
+            if s.is_empty() {
+                return 0;
+            }
             let mut size = SIZE::default();
             unsafe {
                 let _ = GetTextExtentPoint32W(probe.dc, s, &mut size);
@@ -492,6 +495,11 @@ impl Bar {
                 );
             }
             let line = |text: &[u16], left: i32, width: i32| {
+                // DrawTextW reads through the pointer even for no characters,
+                // and an empty buffer's pointer leads nowhere: it crashes.
+                if text.is_empty() {
+                    return;
+                }
                 let mut buf = text.to_vec();
                 let mut r = RECT {
                     left,
